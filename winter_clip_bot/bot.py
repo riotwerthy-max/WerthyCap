@@ -35,6 +35,7 @@ from aiogram.types import (BotCommand, CallbackQuery, FSInputFile,  # noqa: E402
                            InlineKeyboardButton, InlineKeyboardMarkup, Message)
 
 import clipper  # noqa: E402
+import database
 from clipper import DownloadError, fmt_time, safe_name  # noqa: E402
 
 # ---------------------------------------------------------------- настройки
@@ -246,9 +247,52 @@ WELCOME = (
 @router.message(CommandStart())
 @router.message(Command("help"))
 async def cmd_start(message: Message, bot: Bot):
+    user_id = message.from_user.id
+
+    referrer_id = None
+    if message.text and message.text.startswith("/start"):
+        parts = message.text.split(maxsplit=1)
+        if len(parts) > 1 and parts[1].startswith("ref_"):
+            value = parts[1][4:]
+            if value.isdigit():
+                referrer_id = int(value)
+
+    is_new, referral_awarded = await database.register_user(
+        user_id, referrer_id
+    )
+
+    if referral_awarded and referrer_id:
+        try:
+            await bot.send_message(
+                referrer_id,
+                "🎁 Твой друг присоединился! Тебе начислен 1 бесплатный запрос!"
+            )
+        except Exception:
+            pass
+
     s = chat_settings(message.chat.id)
+    user = await database.get_user(user_id)
+    me = await bot.get_me()
+
+    invite_link = f"https://t.me/{me.username}?start=ref_{user_id}"
+
     await send_sticker(bot, message.chat.id, "happy")
-    await message.answer(WELCOME.format(n=CLIPS_COUNT, fmt=FORMAT_NAMES[s["format"]], length=s["length"]))
+
+    if user["unlimited"]:
+        balance = "⭐ У тебя вечный безлимит!"
+    else:
+        balance = f"🎁 Бесплатных запросов: {user['free_requests']}"
+
+    await message.answer(
+        WELCOME.format(
+            n=CLIPS_COUNT,
+            fmt=FORMAT_NAMES[s["format"]],
+            length=s["length"]
+        )
+        + f"\n\n{balance}"
+        + f"\n\n🎅 Приглашай друзей и получай запросы!"
+        + f"\nТвоя ссылка:\n{invite_link}"
+    )
 
 
 @router.message(Command("settings", "format"))
@@ -427,8 +471,10 @@ async def load_sticker_set(bot: Bot):
 
 
 async def main():
+    await database.init_db()
+
     if not BOT_TOKEN:
-        raise SystemExit("❌ Укажи BOT_TOKEN в файле .env (получить у @BotFather)")
+        raise RuntimeError("Не задан BOT_TOKEN")
     if not shutil.which(clipper.FFMPEG) and not os.path.exists(clipper.FFMPEG):
         raise SystemExit("❌ Не найден ffmpeg. Установи его (см. README) или укажи FFMPEG_BIN в .env")
     if not shutil.which("deno") and not shutil.which("node"):
