@@ -3,3 +3,4 @@ yt-dlp[default]
 numpy
 python-dotenv
 aiohttp-socks
+aiosqlite
