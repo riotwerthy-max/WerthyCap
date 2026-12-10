@@ -50,7 +50,7 @@ COBALT_API_KEY = os.getenv("COBALT_API_KEY", "").strip() or None
 COOKIES_FILE = os.getenv("COOKIES_FILE", "data/cookies.txt")
 def parse_proxy_list(raw: str) -> list[str]:
     """Accept proxy URLs separated by commas, semicolons or newlines."""
-    entries = re.findall(r"(?:https?://[^\\s,;]+|[^\\s,;]+)", raw or "")
+    entries = re.split(r"[\s,;]+", raw or "")
     result = []
     for entry in entries:
         value = entry.strip()
