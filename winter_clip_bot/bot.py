@@ -630,7 +630,7 @@ async def process_video(message: Message, url: str, bot: Bot):
                 raise RuntimeError("Видео скачано, но подходящие фрагменты не найдены.")
 
             title = safe_name(info.get("title") or "video")
-            files = []
+            # Рендерим, отправляем и удаляем каждый клип сразу — не держим все 5 файлов.
             for index, moment in enumerate(moments, start=1):
                 progress.set(
                     "render",
@@ -641,33 +641,30 @@ async def process_video(message: Message, url: str, bot: Bot):
                 await clipper.render_clip(
                     source, output, moment, settings["format"], MAX_FILE_MB
                 )
-                files.append((output, moment))
                 progress.set(
-                    "render",
-                    f"✅ Клип {index} из {len(moments)} готов. Следующий уже в работе!",
-                    index / len(moments),
+                    "upload",
+                    f"📨 Клип {index}/{len(moments)} готов — отправляю его.",
+                    (index - 1) / len(moments),
                 )
-
-            progress.set("upload", "Все клипы готовы — отправляю их тебе подарками!", 0.0)
-            for index, (output, moment) in enumerate(files, start=1):
                 await message.answer_video(
                     video=FSInputFile(output),
                     caption=(
-                        f"🎁 <b>Зимний клип {index}/{len(files)}</b>\n"
+                        f"🎁 <b>Зимний клип {index}/{len(moments)}</b>\n"
                         f"⏱ {fmt_time(moment.start)} – {fmt_time(moment.end)}\n"
                         "❄️ Готов к TikTok / Shorts / Reels!"
                     ),
                     supports_streaming=True,
                     request_timeout=900,
                 )
+                output.unlink(missing_ok=True)
                 progress.set(
-                    "upload",
-                    f"📨 Отправлено {index} из {len(files)} клипов.",
-                    index / len(files),
+                    "render",
+                    f"✅ Отправлено {index} из {len(moments)} клипов. Готовлю следующий!",
+                    index / len(moments),
                 )
 
             await progress.stop(
-                f"🎉 <b>Готово! Все {len(files)} клипов отправлены!</b>\n\n"
+                f"🎉 <b>Готово! Все {len(moments)} клипов отправлены!</b>\n\n"
                 "☃️ Сохраняй, публикуй и собирай просмотры!\n"
                 "🎄 Хорошего настроения и залётов в рекомендации!"
             )
