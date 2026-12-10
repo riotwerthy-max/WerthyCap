@@ -1,3 +1,4 @@
+
 import os
 import aiosqlite
 from pathlib import Path
@@ -45,8 +46,6 @@ async def register_user(user_id: int, referrer_id: int = None):
         if exists:
             return False, False
 
-        awarded = False
-
         if referrer_id == user_id:
             referrer_id = None
 
@@ -63,6 +62,8 @@ async def register_user(user_id: int, referrer_id: int = None):
                VALUES (?, 1, ?)""",
             (user_id, referrer_id)
         )
+
+        awarded = False
 
         if referrer_id:
             await db.execute(
@@ -128,3 +129,14 @@ async def activate_unlimited(user_id: int, charge_id: str, amount: int):
         )
         await db.commit()
         return True
+
+
+async def refund_request(user_id: int):
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            """UPDATE users
+               SET free_requests = free_requests + 1
+               WHERE user_id = ? AND unlimited = 0""",
+            (user_id,)
+        )
+        await db.commit()
