@@ -1,18 +1,16 @@
-from aiohttp import web
-from aiogram.types import Update
 """
 ❄️☃️ Winter Clip Bot — Telegram-бот, который режет видео на 5 эпичных клипов
 для TikTok / YouTube Shorts / Reels.
 
-Запуск:  python bot.py   (настройки — в файле .env, см. .env.example)
+Запуск: python bot.py (настройки — в файле .env, см. .env.example)
 """
 from __future__ import annotations
 
+import os
 import asyncio
 import html
 import json
 import logging
-import os
 import random
 import re
 import shutil
@@ -22,6 +20,8 @@ from pathlib import Path
 from typing import Optional
 
 from dotenv import load_dotenv
+from aiohttp import web
+from aiogram.types import Update
 
 load_dotenv()
 
@@ -501,7 +501,6 @@ async def main():
     try:
         await asyncio.Event().wait()
     finally:
-        await bot.delete_webhook()
         await runner.cleanup()
         await bot.session.close()
 
