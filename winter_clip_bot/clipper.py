@@ -120,6 +120,7 @@ def _ytdlp_once(url: str, workdir: Path, proxy: Optional[str], clients, cookies:
         opts["extractor_args"] = {"youtube": {"player_client": clients}}
 
     with yt_dlp.YoutubeDL(opts) as ydl:
+        progress(0.0, "prepare")
         info = ydl.extract_info(url, download=False)
         if info.get("_type") == "playlist":
             entries = [e for e in (info.get("entries") or []) if e]
@@ -178,6 +179,7 @@ async def download_video(url: str, workdir: Path, *, proxies: list[Optional[str]
     client_sets = PLAYER_CLIENT_SETS if is_youtube else [None]
     last_err = ""
     for proxy in proxies:
+        progress(0.0, "connect")
         for clients in client_sets:
             for f in glob.glob(str(workdir / "source.*")):
                 try:
