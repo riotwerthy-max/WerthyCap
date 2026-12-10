@@ -101,7 +101,7 @@ def _ytdlp_once(url: str, workdir: Path, proxy: Optional[str], clients, cookies:
         "playlist_items": "1",
         "quiet": True,
         "no_warnings": True,
-        "js_runtimes": {},  # не запускать Deno/V8 на инстансе с 512 MiB RAM
+        # Не отключаем Deno: yt-dlp использует его для JS challenge solver.
         "cachedir": False,
         "noprogress": True,
         "retries": 5,
@@ -154,7 +154,7 @@ def explain_error(text: str) -> str:
     if "private video" in t:
         return "Это приватное видео 🔒 — его нельзя скачать."
     if re.search(r"\\bage\\b", t) and ("confirm" in t or "restricted" in t):
-        return "Видео 18+ — нужен cookies.txt от аккаунта, где подтверждён возраст."
+        return "YouTube требует подтверждения возраста. Бот не может пройти эту проверку за пользователя. Выбери общедоступное видео или ссылку с другой платформы."
     if "video unavailable" in t or "not available" in t:
         return "Видео недоступно (удалено или заблокировано в регионе). Попробуй с PROXY из другой страны."
     if "unsupported url" in t:
@@ -177,45 +177,63 @@ def explain_error(text: str) -> str:
 async def download_video(url: str, workdir: Path, *, proxies: list[Optional[str]], cookies: Optional[str],
                          max_duration: int, cobalt_url: Optional[str], cobalt_key: Optional[str],
                          progress: Callable[[float, str], None]) -> tuple[dict, Path]:
-    """Пробует все способы по очереди: прокси × наборы клиентов YouTube, затем cobalt."""
-    is_youtube = bool(re.search(r"(youtube\.com|youtu\.be)", url))
+    """Пробует yt-dlp; при YouTube anti-bot challenge переходит к Cobalt, если он настроен."""
+    is_youtube = bool(re.search(r"(youtube\\.com|youtu\\.be)", url, re.IGNORECASE))
     client_sets = PLAYER_CLIENT_SETS if is_youtube else [None]
     last_err = ""
+    anti_bot_block = False
+
     for proxy_index, proxy in enumerate(proxies, 1):
         progress(0.0, "connect")
-        log.info("Источник подключения %d/%d: %s", proxy_index, len(proxies), "прокси" if proxy else "напрямую")
+        log.info("Источник подключения %d/%d: %s", proxy_index, len(proxies),
+                 "прокси" if proxy else "напрямую")
         for client_index, clients in enumerate(client_sets, 1):
-            for f in glob.glob(str(workdir / "source.*")):
+            for pattern in glob.glob(str(workdir / "source.*")):
                 try:
-                    os.remove(f)
+                    os.remove(pattern)
                 except OSError:
                     pass
             try:
-                log.info("yt-dlp попытка %d/%d: proxy=%s clients=%s", client_index, len(client_sets), bool(proxy), clients)
-                return await asyncio.to_thread(_ytdlp_once, url, workdir, proxy, clients, cookies,
-                                               max_duration, progress)
+                log.info("yt-dlp попытка %d/%d: proxy=%s clients=%s",
+                         client_index, len(client_sets), bool(proxy), clients)
+                return await asyncio.to_thread(
+                    _ytdlp_once, url, workdir, proxy, clients, cookies, max_duration, progress
+                )
             except DownloadError:
                 raise
-            except Exception as e:  # noqa: BLE001
-                last_err = str(e)
+            except Exception as exc:  # noqa: BLE001
+                last_err = str(exc)
                 log.warning("yt-dlp попытка не удалась: %s", last_err[:300])
                 low = last_err.lower()
-                # YouTube's anti-bot challenge is account/IP-level; cycling
-                # through every proxy/client repeats the same failure and wastes time.
-                if ("sign in to confirm" in low or "not a bot" in low
-                        or any(k in low for k in ("private video", "unsupported url", "has been removed",
-                                                  "account associated with this video has been terminated"))):
+                if "sign in to confirm" in low or "not a bot" in low:
+                    anti_bot_block = True
+                    break
+                if any(k in low for k in (
+                    "private video", "unsupported url", "has been removed",
+                    "account associated with this video has been terminated",
+                )):
                     raise DownloadError(explain_error(last_err))
+            if anti_bot_block:
+                break
+        if anti_bot_block:
+            break
 
     if cobalt_url:
         try:
-            log.info("Пробую cobalt: %s", cobalt_url)
+            log.info("Пробую резервный источник Cobalt после ошибки yt-dlp")
             path = await cobalt_download(url, workdir, cobalt_url, cobalt_key, progress)
+            if not path.is_file() or path.stat().st_size == 0:
+                raise RuntimeError("Cobalt вернул пустой файл")
             return {"title": "video", "webpage_url": url}, path
-        except Exception as e:  # noqa: BLE001
-            log.warning("cobalt не помог: %s", e)
-            last_err = last_err or str(e)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("Резервный источник Cobalt не помог: %s", str(exc)[:300])
+            last_err = f"{last_err}; Cobalt: {exc}" if last_err else str(exc)
 
+    if anti_bot_block and not cobalt_url:
+        raise DownloadError(
+            "YouTube заблокировал скачивание для этого серверного подключения. "
+            "Резервный источник не подключён. Попробуй общедоступную ссылку с Rutube, VK Видео или Дзена."
+        )
     raise DownloadError(explain_error(last_err))
 
 
