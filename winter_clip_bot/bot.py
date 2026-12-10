@@ -517,38 +517,56 @@ async def cb_home(query: CallbackQuery):
 
 
 class WinterProgress:
-    """Живой зимний прогресс: проценты загрузки и меняющиеся подсказки."""
+    """Динамичный экран ожидания с мини-играми и живым прогрессом."""
 
     TIPS = {
         "connect": [
             "🔌 Подключаюсь к источнику видео…",
-            "🌐 Проверяю доступ к сайту…",
+            "🌐 Проверяю, как лучше забрать видео…",
+            "🧭 Ищу короткую дорогу к ролику…",
         ],
         "prepare": [
-            "🔎 Получаю информацию о видео…",
-            "🧭 Определяю доступные форматы…",
+            "🔎 Разглядываю ролик и его характеристики…",
+            "🎞️ Выбираю подходящий формат загрузки…",
+            "🧰 Проверяю инструменты видеомонтажа…",
         ],
         "download": [
-            "⬇️ Скачиваю исходное видео…",
-            "❄️ Расчищаю сугробы и загружаю кадры…",
-            "🎁 Проверяю, чтобы ни один важный момент не потерялся…",
-            "☃️ Уже почти поймал видео за хвост…",
+            "⬇️ Забираю исходник — скоро начнётся магия!",
+            "🛷 Видео уже едет на зимнюю монтажную фабрику…",
+            "🧊 Ловлю каждый кадр, ничего не теряем…",
+            "📦 Упаковываю исходное видео в цифровую посылку…",
+            "🎧 Проверяю дорожку и готовлю материал к монтажу…",
         ],
         "analyze": [
-            "🕵️ Ищу самые интересные моменты…",
-            "🔊 Проверяю всплески звука и эмоций…",
-            "✨ Отбираю фрагменты, которые хочется пересматривать…",
+            "🕵️ Ищу моменты, которые могут залететь в рекомендации…",
+            "🔊 Слушаю аудио и выискиваю самые яркие фрагменты…",
+            "✨ Отбираю моменты, достойные отдельного клипа…",
+            "🎯 Настраиваю таймкоды для будущих роликов…",
         ],
         "render": [
-            "🎬 Собираю вертикальные клипы…",
-            "🎄 Навожу праздничную резкость и форматирую кадр…",
-            "🎁 Упаковываю готовые ролики…",
+            "🎬 Собираю вертикальный ролик…",
+            "🎨 Навожу красоту и подгоняю кадр под Shorts…",
+            "✂️ Оттачиваю монтаж — ещё немного!",
+            "🚀 Готовлю клип к отправке…",
         ],
         "upload": [
-            "📦 Отправляю подарки в Telegram…",
-            "🦌 Курьер уже несёт твои клипы…",
+            "📦 Отправляю готовый клип в Telegram…",
+            "🦌 Курьер уже несёт твой ролик!",
+            "🎁 Почти доставлено — проверяю отправку…",
         ],
     }
+
+    FUN_CARDS = [
+        "🎲 <b>Мини-викторина:</b> самый популярный вертикальный формат — 9:16. Именно под него я готовлю клипы!",
+        "💡 <b>Факт:</b> первые секунды ролика особенно важны — поэтому я ищу фрагменты с сильным началом.",
+        "🧠 <b>Угадай:</b> сколько клипов получится? Я готовлю подборку и скоро покажу результат.",
+        "🎬 <b>Совет монтажёра:</b> короткая подпись и цепляющий первый кадр помогают удержать внимание.",
+        "❄️ <b>Зимний прогноз:</b> вероятность появления готовых клипов растёт с каждой секундой!",
+        "🏆 <b>Задание на ожидание:</b> придумай название для своего будущего вирусного ролика.",
+        "⚡ <b>Факт:</b> один длинный ролик может превратиться сразу в несколько отдельных Shorts и Reels.",
+    ]
+
+    STAGE_ORDER = ("connect", "prepare", "download", "analyze", "render")
 
     def __init__(self, message: Message):
         self.message = message
@@ -565,35 +583,53 @@ class WinterProgress:
     def bar(value: float) -> str:
         value = max(0.0, min(1.0, value))
         filled = int(value * 10)
-        return "🟦" * filled + "⬜" * (10 - filled) + f"  {int(value * 100)}%"
+        return "🟩" * filled + "⬜" * (10 - filled) + f"  <b>{int(value * 100)}%</b>"
+
+    def animated_bar(self) -> str:
+        cells = ["▫️"] * 10
+        pos = self.tip_index % 10
+        cells[pos] = "🟦"
+        if pos > 0:
+            cells[pos - 1] = "🔹"
+        return "".join(cells)
 
     def render(self) -> str:
         tips = self.TIPS.get(self.stage, self.TIPS["download"])
         tip = tips[self.tip_index % len(tips)]
         stage_names = {
-            "connect": "ЭТАП 1/5 · ПОДКЛЮЧЕНИЕ К САЙТУ",
-            "prepare": "ЭТАП 2/5 · ПОЛУЧЕНИЕ ДАННЫХ О ВИДЕО",
-            "download": "ЭТАП 3/5 · СКАЧИВАНИЕ ИСХОДНОГО ВИДЕО",
-            "analyze": "ЭТАП 4/5 · ПОИСК ИНТЕРЕСНЫХ МОМЕНТОВ",
-            "render": "ЭТАП 5/5 · СОЗДАНИЕ КЛИПОВ",
-            "upload": "ФИНАЛ · ОТПРАВКА КЛИПОВ В TELEGRAM",
+            "connect": "ЭТАП 1/5 · ПОДКЛЮЧЕНИЕ",
+            "prepare": "ЭТАП 2/5 · ПОДГОТОВКА",
+            "download": "ЭТАП 3/5 · ЗАГРУЗКА ВИДЕО",
+            "analyze": "ЭТАП 4/5 · ПОИСК ЛУЧШИХ МОМЕНТОВ",
+            "render": "ЭТАП 5/5 · МОНТАЖ КЛИПОВ",
+            "upload": "ФИНАЛ · ДОСТАВКА В TELEGRAM",
         }
-        if self.stage in ("connect", "prepare", "upload"):
-            progress = "🔄 Выполняется этап…"
-        elif self.stage in ("download", "render") and self.percent <= 0:
-            pos = self.tip_index % 10
-            cells = ["⬜"] * 10
-            cells[pos] = "🟦"
-            label = "СКАЧИВАЮ ВИДЕО…" if self.stage == "download" else "СОЗДАЮ КЛИП…"
-            progress = "".join(cells) + f"  {label}"
-        else:
+        active_index = self.STAGE_ORDER.index(self.stage) if self.stage in self.STAGE_ORDER else 4
+        stage_track = "  ".join(
+            ("🟢" if i < active_index else "🔵" if i == active_index else "⚪")
+            for i in range(len(self.STAGE_ORDER))
+        )
+
+        # Когда источник не сообщает проценты, показываем бегущую анимацию,
+        # а не выдумываем числовой прогресс.
+        if self.stage in ("download", "analyze", "render") and self.percent > 0:
             progress = self.bar(self.percent)
+        else:
+            progress = self.animated_bar()
+
+        card = self.FUN_CARDS[(self.tip_index // 3) % len(self.FUN_CARDS)]
+        spinner = ("◐", "◓", "◑", "◒")[self.tip_index % 4]
         return (
-            "❄️☃️ <b>WINTER CLIP BOT</b> ☃️❄️\n\n"
-            f"📍 <b>{stage_names.get(self.stage, 'ОБРАБОТКА')}</b>\n"
-            f"{tip}\n\n{progress}\n"
-            f"<i>{html.escape(self.detail)}</i>\n\n"
-            "✨ Пока я работаю, можешь придумать подпись для будущего ролика!"
+            "❄️ <b>WERTHYCAP · LIVE STUDIO</b> ❄️\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            f"{stage_track}\n\n"
+            f"{spinner} <b>{stage_names.get(self.stage, 'ОБРАБОТКА')}</b>\n"
+            f"{tip}\n\n"
+            f"{progress}\n"
+            f"<i>{html.escape(self.detail)}</i>\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            f"🎮 <b>ПОКА ТЫ ЖДЁШЬ</b>\n{card}\n\n"
+            "☕ Можешь не закрывать чат — я сам пришлю клипы сюда!"
         )
 
     def set(self, stage: str, detail: str = "", percent: float | None = None):
@@ -609,7 +645,12 @@ class WinterProgress:
     def _set_from_thread(self, value: float, stage: str):
         self.stage = stage
         self.percent = max(0.0, min(1.0, value))
-        self.detail = {"connect": "Подключаюсь к сайту.", "prepare": "Получаю данные о видео и доступных форматах.", "download": "Скачиваю видеофайл. Процент зависит от данных сайта.", "analyze": "Анализирую аудиодорожку и ищу лучшие моменты."}.get(stage, "Обрабатываю видео.")
+        self.detail = {
+            "connect": "Подключаюсь к сайту.",
+            "prepare": "Получаю данные о видео и доступных форматах.",
+            "download": "Скачиваю исходный видеофайл.",
+            "analyze": "Анализирую аудио и выбираю лучшие моменты.",
+        }.get(stage, "Обрабатываю видео.")
 
     async def start(self):
         self.task = asyncio.create_task(self._animate())
@@ -618,17 +659,16 @@ class WinterProgress:
         while True:
             text = self.render()
             now = asyncio.get_running_loop().time()
-            if text != self.last_text and now - self.last_edit >= 1.8:
+            if text != self.last_text and now - self.last_edit >= 2.0:
                 try:
                     await self.message.edit_text(text)
                     self.last_text = text
                     self.last_edit = now
                 except Exception as exc:
-                    # Telegram может ответить «message is not modified» — это не сбой задачи.
                     if "message is not modified" not in str(exc).lower():
                         log.debug("Не удалось обновить прогресс: %s", exc)
             self.tip_index += 1
-            await asyncio.sleep(2.2)
+            await asyncio.sleep(2.4)
 
     async def stop(self, final_text: str):
         if self.task:
@@ -642,7 +682,6 @@ class WinterProgress:
             await self.message.edit_text(final_text)
         except Exception:
             log.exception("Не удалось отправить финальный статус")
-
 
 async def process_video(message: Message, url: str, bot: Bot):
     user_id = message.from_user.id
