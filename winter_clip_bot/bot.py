@@ -496,23 +496,26 @@ class WinterProgress:
     def render(self) -> str:
         tips = self.TIPS.get(self.stage, self.TIPS["download"])
         tip = tips[self.tip_index % len(tips)]
-        if self.stage in ("connect", "prepare"):
-            progress = "🔄 Выполняю этап…"
+        stage_names = {
+            "connect": "ЭТАП 1/5 · ПОДКЛЮЧЕНИЕ К САЙТУ",
+            "prepare": "ЭТАП 2/5 · ПОЛУЧЕНИЕ ДАННЫХ О ВИДЕО",
+            "download": "ЭТАП 3/5 · СКАЧИВАНИЕ ИСХОДНОГО ВИДЕО",
+            "analyze": "ЭТАП 4/5 · ПОИСК ИНТЕРЕСНЫХ МОМЕНТОВ",
+            "render": "ЭТАП 5/5 · СОЗДАНИЕ КЛИПОВ",
+            "upload": "ФИНАЛ · ОТПРАВКА КЛИПОВ В TELEGRAM",
+        }
+        if self.stage in ("connect", "prepare", "analyze", "upload"):
+            progress = "🔄 Выполняется этап…"
         elif self.stage == "download" and self.percent <= 0:
             pos = self.tip_index % 10
             cells = ["⬜"] * 10
             cells[pos] = "🟦"
-            progress = "".join(cells) + "  ЗАГРУЗКА…"
-        elif self.stage == "download":
-            progress = self.bar(self.percent)
-        elif self.stage == "analyze":
-            progress = self.bar(1.0)
-        elif self.stage == "render":
-            progress = self.bar(self.percent)
+            progress = "".join(cells) + "  СКАЧИВАЮ ВИДЕО…"
         else:
             progress = self.bar(self.percent)
         return (
             "❄️☃️ <b>WINTER CLIP BOT</b> ☃️❄️\n\n"
+            f"📍 <b>{stage_names.get(self.stage, 'ОБРАБОТКА')}</b>\n"
             f"{tip}\n\n{progress}\n"
             f"<i>{html.escape(self.detail)}</i>\n\n"
             "✨ Пока я работаю, можешь придумать подпись для будущего ролика!"
