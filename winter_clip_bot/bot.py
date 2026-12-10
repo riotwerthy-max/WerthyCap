@@ -166,10 +166,14 @@ async def send_winter_sticker(bot: Bot, chat_id: int, mood: str = "happy") -> No
 
 def main_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="🎁 Баланс", callback_data="balance"),
-         InlineKeyboardButton(text="🎄 Безлимит — 100 ⭐", callback_data="buy")],
-        [InlineKeyboardButton(text="🦌 Пригласить друга", callback_data="ref"),
-         InlineKeyboardButton(text="❄️ Настройки", callback_data="settings")],
+        [InlineKeyboardButton(text="🎬 Сделать клипы", callback_data="guide"),
+         InlineKeyboardButton(text="🎁 Мои бонусы", callback_data="gifts")],
+        [InlineKeyboardButton(text="💎 Баланс", callback_data="balance"),
+         InlineKeyboardButton(text="⚙️ Настройки", callback_data="settings")],
+        [InlineKeyboardButton(text="🦌 Позвать друга", callback_data="ref"),
+         InlineKeyboardButton(text="⭐ Безлимит", callback_data="buy")],
+        [InlineKeyboardButton(text="🎲 Сюрприз со стикером", callback_data="surprise"),
+         InlineKeyboardButton(text="ℹ️ О боте", callback_data="about")],
     ])
 
 
@@ -235,12 +239,14 @@ async def cmd_start(message: Message, bot: Bot):
             log.exception("Не удалось отправить уведомление пригласившему")
     await send_winter_sticker(bot, message.chat.id, "happy")
     await message.answer(
-        "❄️☃️ <b>Добро пожаловать в Winter Clip Bot!</b> ☃️❄️\n\n"
-        "Пришли ссылку на видео — и я превращу его в 5 ярких клипов для TikTok, Shorts и Reels 🎬\n\n"
-        "🎁 Каждый день — 1 бесплатная нарезка.\n"
-        "🦌 За каждого нового приглашённого друга — ещё 1 запрос.\n"
-        "⭐ Вечный безлимит — всего 100 Telegram Stars.\n\n"
-        "Пусть твои ролики залетают в рекомендации! ✨",
+        "❄️ <b>WERTHYCAP · ЗИМНЯЯ ВИДЕОМАСТЕРСКАЯ</b>\n\n"
+        "Привет! Я превращаю длинные видео в яркие клипы для TikTok, Shorts и Reels.\n\n"
+        "🎬 <b>Просто отправь ссылку на видео</b> — дальше всё сделаю сам.\n\n"
+        "🎁 1 бесплатная нарезка каждый день\n"
+        "🦌 +1 запрос за нового приглашённого друга\n"
+        "⚙️ Настройки длины и оформления\n"
+        "⭐ Вечный безлимит — 100 Telegram Stars\n\n"
+        "<i>Выбирай раздел в меню или сразу отправляй видео!</i>",
         reply_markup=main_keyboard(),
     )
 
@@ -305,14 +311,16 @@ async def cmd_stats(message: Message):
 @router.message(Command("help"))
 async def cmd_help(message: Message):
     await message.answer(
-        "☃️ <b>Зимняя инструкция</b>\n\n"
-        "1. Пришли ссылку на видео.\n"
-        "2. Дождись, пока я найду лучшие моменты.\n"
-        "3. Забирай готовые клипы и публикуй их! 🎬\n\n"
-        "🎁 /balance — баланс запросов\n"
-        "⭐ /buy — вечный безлимит за 100 Stars\n"
-        "🦌 /ref — пригласить друга\n"
-        "❄️ /settings — формат и длина клипа"
+        "🎬 <b>КАК ПОЛЬЗОВАТЬСЯ WERTHYCAP</b>\n\n"
+        "① Отправь ссылку на открытое видео.\n"
+        "② Дождись обработки — я покажу этапы и прогресс.\n"
+        "③ Получи готовые вертикальные клипы и публикуй их!\n\n"
+        "🎁 <b>Бесплатные возможности</b>\n"
+        "• 1 бесплатная нарезка каждый день\n"
+        "• +1 бонус за каждого нового приглашённого друга\n"
+        "• Настройка длины и оформления клипов\n\n"
+        "Выбирай нужный раздел в меню ниже.",
+        reply_markup=main_keyboard(),
     )
 
 
@@ -380,6 +388,69 @@ async def on_successful_payment(message: Message):
         await message.answer("Оплата прошла! Вечный безлимит активирован.", reply_markup=main_keyboard())
     else:
         await message.answer("Этот платёж уже был обработан. Безлимит остаётся активным.", reply_markup=main_keyboard())
+
+
+@router.callback_query(F.data == "guide")
+async def cb_guide(query: CallbackQuery):
+    if not allowed(query.from_user.id):
+        await query.answer()
+        return
+    await query.message.answer(
+        "🎬 <b>БЫСТРЫЙ СТАРТ</b>\n\n"
+        "Пришли ссылку на общедоступное видео — я нарежу его на короткие вертикальные ролики.\n\n"
+        "❄️ Пока идёт обработка, смотри на живой индикатор: он показывает текущий этап.\n"
+        "⚙️ Длину и оформление можно поменять в настройках.",
+        reply_markup=main_keyboard(),
+    )
+    await query.answer()
+
+
+@router.callback_query(F.data == "gifts")
+async def cb_gifts(query: CallbackQuery):
+    if not allowed(query.from_user.id):
+        await query.answer()
+        return
+    user = await database.get_user(query.from_user.id)
+    if user["unlimited"]:
+        status = "👑 У тебя активен вечный безлимит!"
+    else:
+        status = (
+            f"🎁 Бесплатный запрос сегодня: {'ещё доступен' if user['daily_available'] else 'уже использован'}\n"
+            f"✨ Бонусных запросов: {user['bonus_requests']}"
+        )
+    await query.message.answer(
+        "🎁 <b>ТВОИ БЕСПЛАТНЫЕ ПЛЮШКИ</b>\n\n"
+        f"{status}\n\n"
+        "🦌 Пригласи друга — получишь +1 запрос, когда он впервые запустит бота по твоей ссылке.\n"
+        "Никаких заданий и скрытых условий.",
+        reply_markup=main_keyboard(),
+    )
+    await query.answer()
+
+
+@router.callback_query(F.data == "surprise")
+async def cb_surprise(query: CallbackQuery, bot: Bot):
+    if not allowed(query.from_user.id):
+        await query.answer()
+        return
+    await query.answer("Лови зимний сюрприз!")
+    await send_winter_sticker(bot, query.message.chat.id, "happy")
+
+
+@router.callback_query(F.data == "about")
+async def cb_about(query: CallbackQuery):
+    if not allowed(query.from_user.id):
+        await query.answer()
+        return
+    await query.message.answer(
+        "❄️ <b>WERTHYCAP — ТВОЯ ЗИМНЯЯ ВИДЕОМАСТЕРСКАЯ</b>\n\n"
+        "🎥 Превращаю длинные видео в короткие клипы для TikTok, Shorts и Reels.\n"
+        "✨ Показываю процесс обработки в реальном времени.\n"
+        "🎁 Каждый день — бесплатная возможность попробовать.\n\n"
+        "<i>Отправь ссылку на видео, чтобы начать!</i>",
+        reply_markup=main_keyboard(),
+    )
+    await query.answer()
 
 
 @router.callback_query(F.data == "balance")
