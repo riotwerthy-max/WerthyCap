@@ -357,6 +357,19 @@ async def on_link(message: Message, bot: Bot):
         await message.answer("⛄ Я ещё режу твоё прошлое видео — подожди немного!")
         return
 
+    account = await database.get_user(user)
+
+    if not account:
+        await database.register_user(user)
+        account = await database.get_user(user)
+
+    if not account["unlimited"] and account["free_requests"] <= 0:
+        await message.answer(
+            "🥶 Бесплатные запросы закончились!\n\n"
+            "🎅 Пригласи друга по своей ссылке, чтобы получить ещё один запрос."
+        )
+        return
+
     active_users.add(user)
     s = chat_settings(message.chat.id)
     status = await message.answer("❄️ Принял ссылку! Начинаю…")
