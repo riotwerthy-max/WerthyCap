@@ -201,7 +201,9 @@ async def cmd_start(message: Message, bot: Bot):
         m = re.fullmatch(r"ref_(\d+)", args[1].strip())
         if m:
             referrer_id = int(m.group(1))
-    is_new, referral_awarded = await database.register_user(user_id, referrer_id)\n    if is_admin(user_id):\n        await database.set_unlimited(user_id, True)
+    is_new, referral_awarded = await database.register_user(user_id, referrer_id)
+    if is_admin(user_id):
+        await database.set_unlimited(user_id, True)
     if referral_awarded:
         try:
             await bot.send_message(referrer_id, "Твой друг присоединился! Начислен 1 бонусный запрос.")
@@ -750,7 +752,11 @@ async def main():
         BotCommand(command="balance", description="Баланс запросов"),
         BotCommand(command="buy", description="Купить вечный безлимит"),
         BotCommand(command="ref", description="Пригласить друга"),
-        BotCommand(command="settings", description="Настройки клипов"),\n        BotCommand(command="admin", description="Админ-панель"),\n        BotCommand(command="dop", description="Выдать безлимит"),\n        BotCommand(command="users", description="Количество пользователей"),\n        BotCommand(command="stats", description="Статистика бота"),
+        BotCommand(command="settings", description="Настройки клипов"),
+        BotCommand(command="admin", description="Админ-панель"),
+        BotCommand(command="dop", description="Выдать безлимит"),
+        BotCommand(command="users", description="Количество пользователей"),
+        BotCommand(command="stats", description="Статистика бота"),
     ])
     log.info("Бот авторизован: @%s", (await bot.get_me()).username)
     try:
