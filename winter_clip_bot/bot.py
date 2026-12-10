@@ -507,7 +507,7 @@ class WinterProgress:
             "render": "ЭТАП 5/5 · СОЗДАНИЕ КЛИПОВ",
             "upload": "ФИНАЛ · ОТПРАВКА КЛИПОВ В TELEGRAM",
         }
-        if self.stage in ("connect", "prepare", "analyze", "upload"):
+        if self.stage in ("connect", "prepare", "upload"):
             progress = "🔄 Выполняется этап…"
         elif self.stage == "download" and self.percent <= 0:
             pos = self.tip_index % 10
@@ -537,7 +537,7 @@ class WinterProgress:
     def _set_from_thread(self, value: float, stage: str):
         self.stage = stage
         self.percent = max(0.0, min(1.0, value))
-        self.detail = {"connect": "Подключаюсь к сайту.", "prepare": "Получаю данные о видео и доступных форматах.", "download": "Скачиваю видеофайл. Процент зависит от данных сайта."}.get(stage, "Обрабатываю видео.")
+        self.detail = {"connect": "Подключаюсь к сайту.", "prepare": "Получаю данные о видео и доступных форматах.", "download": "Скачиваю видеофайл. Процент зависит от данных сайта.", "analyze": "Анализирую аудиодорожку и ищу лучшие моменты."}.get(stage, "Обрабатываю видео.")
 
     async def start(self):
         self.task = asyncio.create_task(self._animate())
@@ -622,9 +622,10 @@ async def process_video(message: Message, url: str, bot: Bot):
             if duration <= 0:
                 raise RuntimeError("Скачивание завершилось, но не удалось определить длительность файла.")
 
-            progress.set("analyze", "Видео скачано! Теперь ищу самые яркие моменты.", 1.0)
+            progress.set("analyze", "Видео скачано! Теперь ищу самые яркие моменты.", 0.0)
             moments = await clipper.find_moments(
-                info, source, duration, settings["length"], CLIPS_COUNT
+                info, source, duration, settings["length"], CLIPS_COUNT,
+                progress=progress.download_callback,
             )
             if not moments:
                 raise RuntimeError("Видео скачано, но подходящие фрагменты не найдены.")
@@ -742,7 +743,15 @@ async def webhook_handler(request: web.Request) -> web.Response:
         update = Update.model_validate(data, context={"bot": bot})
         task = asyncio.create_task(request.app["dp"].feed_update(bot, update))
         request.app["background_tasks"].add(task)
-        task.add_done_callback(request.app["background_tasks"].discard)
+        def on_task_done(done_task):
+            request.app["background_tasks"].discard(done_task)
+            try:
+                done_task.result()
+            except asyncio.CancelledError:
+                pass
+            except Exception:
+                log.exception("Фоновая обработка Telegram update завершилась ошибкой")
+        task.add_done_callback(on_task_done)
     except Exception:
         log.exception("Ошибка принятия Telegram update")
         return web.Response(status=500, text="update failed")
