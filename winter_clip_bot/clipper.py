@@ -31,11 +31,11 @@ FFMPEG = os.getenv("FFMPEG_BIN", "ffmpeg")
 # Размеры выходного видео для разных режимов
 FORMATS = {
     # 9:16, вся картинка 16:9 по центру + размытый фон сверху/снизу (ничего не обрезается)
-    "blur": (1080, 1920),
+    "blur": (720, 1280),
     # 9:16 на весь экран, центр кадра обрезается по бокам
-    "crop": (1080, 1920),
+    "crop": (720, 1280),
     # классический горизонтальный 16:9
-    "wide": (1920, 1080),
+    "wide": (1280, 720),
 }
 
 
@@ -398,9 +398,9 @@ def _filter(mode: str) -> str:
     if mode == "blur":
         return (
             "[0:v]split=2[bg][fg];"
-            "[bg]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,"
-            "boxblur=12:2,eq=brightness=-0.06,scale=1080:1920[bgb];"
-            "[fg]scale=1080:1920:force_original_aspect_ratio=decrease[fgs];"
+            "[bg]scale=180:320:force_original_aspect_ratio=increase,crop=180:320,"
+            "boxblur=8:2,eq=brightness=-0.06,scale=720:1280[bgb];"
+            "[fg]scale=720:1280:force_original_aspect_ratio=decrease[fgs];"
             "[bgb][fgs]overlay=(W-w)/2:(H-h)/2,setsar=1,format=yuv420p[v]"
         )
     if mode == "crop":
@@ -412,7 +412,7 @@ def _filter(mode: str) -> str:
 
 async def _run_ffmpeg(args: list[str]) -> None:
     proc = await asyncio.create_subprocess_exec(
-        FFMPEG, "-nostdin", "-threads", "1", "-filter_threads", "1", *args, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
+        FFMPEG, "-nostdin", "-threads", "1", "-filter_threads", "1", "-filter_complex_threads", "1", *args, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
     _, err = await proc.communicate()
     if proc.returncode != 0:
         raise RuntimeError("ffmpeg: " + err.decode("utf-8", "ignore")[-800:])
@@ -424,7 +424,7 @@ async def render_clip(src: Path, out: Path, m: Moment, mode: str, max_mb: float)
     budget_kbps = int(min(8000, max(800, (max_mb * 0.92 * 8 * 1024) / dur - 160)))
     base = ["-y", "-hide_banner", "-ss", f"{m.start:.3f}", "-t", f"{dur:.3f}", "-i", str(src),
             "-filter_complex", _filter(mode), "-map", "[v]", "-map", "0:a:0?",
-            "-c:v", "libx264", "-preset", "veryfast", "-profile:v", "high", "-r", "30",
+            "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1", "-profile:v", "main", "-r", "30",
             "-c:a", "aac", "-b:a", "160k", "-ac", "2", "-ar", "44100", "-movflags", "+faststart"]
     await _run_ffmpeg(base[:-2] + ["-crf", "21", "-maxrate", f"{budget_kbps}k",
                                    "-bufsize", f"{budget_kbps * 2}k", "-movflags", "+faststart", str(out)])
