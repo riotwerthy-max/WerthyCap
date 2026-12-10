@@ -207,6 +207,12 @@ async def download_video(url: str, workdir: Path, *, proxies: list[Optional[str]
                 low = last_err.lower()
                 if "sign in to confirm" in low or "not a bot" in low:
                     anti_bot_block = True
+                    log.warning(
+                        "YouTube отклонил подключение через текущий маршрут; "
+                        "перехожу к следующему прокси, если он есть"
+                    )
+                    # Другие client-профили на том же IP обычно не помогают.
+                    # Прерываем только цикл client-профилей, не список прокси.
                     break
                 if any(k in low for k in (
                     "private video", "unsupported url", "has been removed",
@@ -215,8 +221,8 @@ async def download_video(url: str, workdir: Path, *, proxies: list[Optional[str]
                     raise DownloadError(explain_error(last_err))
             if anti_bot_block:
                 break
-        if anti_bot_block:
-            break
+        # Не прерываем список прокси после первой anti-bot блокировки:
+        # следующий прокси может иметь другой выходной IP.
 
     if cobalt_url:
         try:
