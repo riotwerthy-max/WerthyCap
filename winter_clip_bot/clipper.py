@@ -156,7 +156,7 @@ def explain_error(text: str) -> str:
         return "YouTube требует JavaScript-проверку. Проверь обновление yt-dlp и наличие Deno в Render."
     if "requested format is not available" in t:
         return "Сайт не отдал подходящий формат видео. Попробуй другую ссылку или качество исходника."
-    detail = re.sub(r"https?://\\S+", "[ссылка]", text).replace("\\n", " ").strip()
+    detail = re.sub(r"https?://\S+", "[ссылка]", text).replace("\n", " ").strip()
     detail = detail[:350] or "Сайт не сообщил подробности."
     return "Не получилось скачать видео 🥶\nПодробности: " + detail
 
