@@ -49,25 +49,28 @@ COBALT_API_URL = os.getenv("COBALT_API_URL", "").strip() or None
 COBALT_API_KEY = os.getenv("COBALT_API_KEY", "").strip() or None
 COOKIES_FILE = os.getenv("COOKIES_FILE", "data/cookies.txt")
 def parse_proxy_list(raw: str) -> list[str]:
-    """Accept proxy URLs separated by commas, semicolons or newlines."""
-    entries = re.split(r"[\s,;]+", raw or "")
+    """Accept full proxy URLs or Webshare IP:PORT rows with shared credentials."""
+    username = os.getenv("PROXY_USERNAME", "").strip()
+    password = os.getenv("PROXY_PASSWORD", "").strip()
+    entries = re.split(r"[\\s,;]+", raw or "")
     result = []
     for entry in entries:
         value = entry.strip()
         if not value:
             continue
         if "://" not in value:
-            # Supports provider rows: host:port:username:password
             parts = value.split(":")
             if len(parts) == 4:
-                host, port, username, password = parts
+                host, port, user, secret = parts
+                value = f"http://{user}:{secret}@{host}:{port}"
+            elif len(parts) == 2 and username and password:
+                host, port = parts
                 value = f"http://{username}:{password}@{host}:{port}"
             else:
-                log.warning("Пропускаю прокси с неизвестным форматом")
+                log.warning("Пропускаю прокси: укажи PROXY_USERNAME и PROXY_PASSWORD для формата IP:PORT")
                 continue
         result.append(value)
     return list(dict.fromkeys(result))
-
 
 PROXIES = parse_proxy_list(os.getenv("PROXY", ""))
 TRY_DIRECT = os.getenv("TRY_DIRECT", "1") == "1"
