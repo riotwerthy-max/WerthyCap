@@ -8,6 +8,7 @@ import asyncio
 import html
 import json
 import logging
+import random
 import os
 import re
 import shutil
@@ -67,6 +68,14 @@ WORK = BASE / "work"
 DATA.mkdir(parents=True, exist_ok=True)
 WORK.mkdir(parents=True, exist_ok=True)
 SETTINGS_FILE = DATA / "settings.json"
+STICKERS_FILE = DATA / "stickers.json"
+
+try:
+    STICKERS = json.loads(STICKERS_FILE.read_text(encoding="utf-8"))
+    if not isinstance(STICKERS, list):
+        STICKERS = []
+except (OSError, ValueError):
+    STICKERS = []
 
 router = Router()
 job_semaphore = asyncio.Semaphore(MAX_PARALLEL_JOBS)
@@ -114,12 +123,24 @@ def set_user_setting(user_id: int, key: str, value) -> None:
     save_settings(data)
 
 
+async def send_winter_sticker(bot: Bot, chat_id: int, mood: str = "happy") -> None:
+    """Send a random sticker collected from users; use a festive fallback if empty."""
+    if STICKERS:
+        try:
+            await bot.send_sticker(chat_id, random.choice(STICKERS))
+            return
+        except Exception:
+            log.exception("Не удалось отправить зимний стикер")
+    fallback = {"happy": "☃️", "sad": "🥶", "work": "❄️"}.get(mood, "❄️")
+    await bot.send_message(chat_id, fallback)
+
+
 def main_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="Баланс", callback_data="balance"),
-         InlineKeyboardButton(text="Купить безлимит — 100 ⭐", callback_data="buy")],
-        [InlineKeyboardButton(text="Пригласить друга", callback_data="ref"),
-         InlineKeyboardButton(text="Настройки", callback_data="settings")],
+        [InlineKeyboardButton(text="🎁 Баланс", callback_data="balance"),
+         InlineKeyboardButton(text="🎄 Безлимит — 100 ⭐", callback_data="buy")],
+        [InlineKeyboardButton(text="🦌 Пригласить друга", callback_data="ref"),
+         InlineKeyboardButton(text="❄️ Настройки", callback_data="settings")],
     ])
 
 
@@ -144,9 +165,9 @@ async def balance_text(user_id: int) -> str:
         return "Тариф: вечный безлимит.\nЗапросы не ограничены."
     daily = "доступен" if u["daily_available"] else "использован"
     return (
-        f"Ежедневный бесплатный запрос: {daily}\n"
-        f"Бонусные запросы: {u['bonus_requests']}\n"
-        "Безлимит навсегда: 100 ⭐"
+        f"❄️ Ежедневный бесплатный запрос: {daily}\n"
+        f"🎁 Бонусные запросы: {u['bonus_requests']}\n"
+        "🎄 Безлимит навсегда: 100 ⭐"
     )
 
 
@@ -181,10 +202,14 @@ async def cmd_start(message: Message, bot: Bot):
             await bot.send_message(referrer_id, "Твой друг присоединился! Начислен 1 бонусный запрос.")
         except Exception:
             log.exception("Не удалось отправить уведомление пригласившему")
+    await send_winter_sticker(bot, message.chat.id, "happy")
     await message.answer(
-        "Привет! Пришли ссылку на видео — я нарежу его на короткие клипы для Shorts, TikTok и Reels.\n\n"
-        "У тебя есть 1 бесплатный запрос каждый день. За каждого нового приглашённого друга — ещё 1 запрос.\n"
-        "Можно купить вечный безлимит за 100 ⭐.",
+        "❄️☃️ <b>Добро пожаловать в Winter Clip Bot!</b> ☃️❄️\n\n"
+        "Пришли ссылку на видео — и я превращу его в 5 ярких клипов для TikTok, Shorts и Reels 🎬\n\n"
+        "🎁 Каждый день — 1 бесплатная нарезка.\n"
+        "🦌 За каждого нового приглашённого друга — ещё 1 запрос.\n"
+        "⭐ Вечный безлимит — всего 100 Telegram Stars.\n\n"
+        "Пусть твои ролики залетают в рекомендации! ✨",
         reply_markup=main_keyboard(),
     )
 
@@ -192,14 +217,14 @@ async def cmd_start(message: Message, bot: Bot):
 @router.message(Command("help"))
 async def cmd_help(message: Message):
     await message.answer(
-        "Как пользоваться:\n"
-        "1. Отправь ссылку на видео.\n"
-        "2. Дождись обработки.\n"
-        "3. Получи готовые клипы.\n\n"
-        "/balance — баланс запросов\n"
-        "/buy — вечный безлимит за 100 Stars\n"
-        "/ref — пригласительная ссылка\n"
-        "/settings — формат и длина клипа"
+        "☃️ <b>Зимняя инструкция</b>\n\n"
+        "1. Пришли ссылку на видео.\n"
+        "2. Дождись, пока я найду лучшие моменты.\n"
+        "3. Забирай готовые клипы и публикуй их! 🎬\n\n"
+        "🎁 /balance — баланс запросов\n"
+        "⭐ /buy — вечный безлимит за 100 Stars\n"
+        "🦌 /ref — пригласить друга\n"
+        "❄️ /settings — формат и длина клипа"
     )
 
 
@@ -235,7 +260,7 @@ async def cmd_ref(message: Message, bot: Bot):
 async def cmd_settings(message: Message):
     if not allowed(message.from_user.id):
         return
-    await message.answer("Настройки клипов:", reply_markup=settings_keyboard(message.from_user.id))
+    await message.answer("❄️☃️ <b>Зимние настройки клипов</b> ☃️❄️", reply_markup=settings_keyboard(message.from_user.id))
 
 
 @router.pre_checkout_query()
@@ -343,7 +368,7 @@ async def process_video(message: Message, url: str, bot: Bot):
         )
         return
 
-    status = await message.answer("Скачиваю видео и ищу лучшие моменты…")
+    status = await message.answer("❄️ Скачиваю видео на санях и ищу лучшие моменты…")
     job_dir = WORK / f"{user_id}_{uuid.uuid4().hex[:10]}"
     job_dir.mkdir(parents=True, exist_ok=True)
     settings = user_settings(user_id)
@@ -371,14 +396,14 @@ async def process_video(message: Message, url: str, bot: Bot):
             if not moments:
                 raise RuntimeError("Не удалось найти подходящие фрагменты.")
             title = safe_name(info.get("title") or "video")
-            await status.edit_text(f"Нашёл {len(moments)} фрагментов. Готовлю клипы…")
+            await status.edit_text(f"🎅 Нашёл {len(moments)} фрагментов. Упаковываю клипы в подарки…")
             for index, moment in enumerate(moments, start=1):
                 output = job_dir / f"{title}_{index}.mp4"
                 await clipper.render_clip(
                     source, output, moment, settings["format"], MAX_FILE_MB
                 )
                 caption = (
-                    f"Клип {index}/{len(moments)}\n"
+                    f"❄️ Клип {index}/{len(moments)}\n"
                     f"{fmt_time(moment.start)} – {fmt_time(moment.end)}"
                 )
                 await message.answer_video(
@@ -386,14 +411,16 @@ async def process_video(message: Message, url: str, bot: Bot):
                     caption=caption,
                     supports_streaming=True,
                 )
-            await status.edit_text(f"Готово! Отправлено клипов: {len(moments)}.")
+            await status.edit_text(f"🎁 Готово! Отправлено клипов: {len(moments)}. С наступающим!")
+            await send_winter_sticker(bot, message.chat.id, "happy")
     except DownloadError as exc:
         await database.refund_request(user_id, credit)
         await status.edit_text(str(exc))
     except Exception as exc:
         log.exception("Ошибка обработки видео для user_id=%s", user_id)
         await database.refund_request(user_id, credit)
-        await status.edit_text("Не удалось обработать видео. Запрос возвращён. Попробуй другую ссылку.")
+        await status.edit_text("🥶 Видео не удалось обработать. Запрос возвращён — попробуй другую ссылку.")
+        await send_winter_sticker(bot, message.chat.id, "sad")
     finally:
         shutil.rmtree(job_dir, ignore_errors=True)
 
@@ -417,7 +444,13 @@ async def on_link(message: Message, bot: Bot):
 async def on_sticker(message: Message):
     if not message.from_user or not allowed(message.from_user.id):
         return
-    await message.answer("Стикер получил. Для нарезки просто отправь ссылку на видео.")
+    file_id = message.sticker.file_id
+    if file_id not in STICKERS:
+        STICKERS.append(file_id)
+        STICKERS_FILE.write_text(json.dumps(STICKERS, ensure_ascii=False, indent=2), encoding="utf-8")
+        await message.answer("🎁 Добавил стикер в зимнюю коллекцию! Теперь буду отправлять его тебе.")
+    else:
+        await message.answer("☃️ Этот стикер уже есть в моей зимней коллекции!")
 
 
 async def webhook_handler(request: web.Request) -> web.Response:
