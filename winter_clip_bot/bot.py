@@ -460,7 +460,8 @@ async def main():
     asyncio.create_task(janitor())
     me = await bot.get_me()
     log.info("☃️ Бот @%s запущен", me.username)
-        webhook_url = os.getenv("WEBHOOK_URL", "").rstrip("/")
+
+    webhook_url = os.getenv("WEBHOOK_URL", "").rstrip("/")
     webhook_secret = os.getenv("WEBHOOK_SECRET", "").strip()
 
     if not webhook_url or not webhook_secret:
