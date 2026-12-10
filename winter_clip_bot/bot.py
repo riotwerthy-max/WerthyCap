@@ -196,7 +196,7 @@ async def cmd_start(message: Message, bot: Bot):
         m = re.fullmatch(r"ref_(\d+)", args[1].strip())
         if m:
             referrer_id = int(m.group(1))
-    is_new, referral_awarded = await database.register_user(user_id, referrer_id)
+    is_new, referral_awarded = await database.register_user(user_id, referrer_id)\n    if is_admin(user_id):\n        await database.set_unlimited(user_id, True)
     if referral_awarded:
         try:
             await bot.send_message(referrer_id, "Твой друг присоединился! Начислен 1 бонусный запрос.")
@@ -211,6 +211,63 @@ async def cmd_start(message: Message, bot: Bot):
         "⭐ Вечный безлимит — всего 100 Telegram Stars.\n\n"
         "Пусть твои ролики залетают в рекомендации! ✨",
         reply_markup=main_keyboard(),
+    )
+
+
+@router.message(Command("admin"))
+async def cmd_admin(message: Message):
+    if not message.from_user or not is_admin(message.from_user.id):
+        return
+    total = await database.user_count()
+    await message.answer(
+        "🎄 <b>АДМИН-ПАНЕЛЬ WERTHYCAP</b>\n\n"
+        "👑 Твой аккаунт: вечный безлимит\n"
+        f"👥 Пользователей: {total}\n\n"
+        "<b>Команды:</b>\n"
+        "/dop 123456789 — выдать безлимит по Telegram ID\n"
+        "Или ответь командой /dop на сообщение пользователя.\n"
+        "/users — количество пользователей\n"
+        "/stats — статистика бота"
+    )
+
+
+@router.message(Command("dop"))
+async def cmd_dop(message: Message):
+    if not message.from_user or not is_admin(message.from_user.id):
+        return
+    parts = (message.text or "").split()
+    target_id = None
+    if message.reply_to_message and message.reply_to_message.from_user:
+        target_id = message.reply_to_message.from_user.id
+    elif len(parts) >= 2 and parts[1].isdigit():
+        target_id = int(parts[1])
+    if not target_id:
+        await message.answer("Использование: /dop 123456789 или ответь /dop на сообщение пользователя.")
+        return
+    if target_id == OWNER_ID:
+        await message.answer("У тебя уже есть вечный безлимит.")
+        return
+    await database.set_unlimited(target_id, True)
+    await message.answer(f"🎁 Пользователю <code>{target_id}</code> выдан вечный безлимит.")
+
+
+@router.message(Command("users"))
+async def cmd_users(message: Message):
+    if not message.from_user or not is_admin(message.from_user.id):
+        return
+    await message.answer(f"👥 Всего пользователей: <b>{await database.user_count()}</b>")
+
+
+@router.message(Command("stats"))
+async def cmd_stats(message: Message):
+    if not message.from_user or not is_admin(message.from_user.id):
+        return
+    total = await database.user_count()
+    owner = await database.get_user(OWNER_ID)
+    await message.answer(
+        "📊 <b>Статистика WerthyCap</b>\n\n"
+        f"👥 Пользователей: {total}\n"
+        f"👑 Твой безлимит: {'активен' if owner['unlimited'] else 'не активен'}"
     )
 
 
@@ -688,7 +745,7 @@ async def main():
         BotCommand(command="balance", description="Баланс запросов"),
         BotCommand(command="buy", description="Купить вечный безлимит"),
         BotCommand(command="ref", description="Пригласить друга"),
-        BotCommand(command="settings", description="Настройки клипов"),
+        BotCommand(command="settings", description="Настройки клипов"),\n        BotCommand(command="admin", description="Админ-панель"),\n        BotCommand(command="dop", description="Выдать безлимит"),\n        BotCommand(command="users", description="Количество пользователей"),\n        BotCommand(command="stats", description="Статистика бота"),
     ])
     log.info("Бот авторизован: @%s", (await bot.get_me()).username)
     try:
