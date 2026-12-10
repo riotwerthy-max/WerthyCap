@@ -342,17 +342,22 @@ async def cb_file(cb: CallbackQuery, bot: Bot):
 
 
 # ---------------------------------------------------------------- главное
+# ---------------------------------------------------------------- главное
 @router.message(F.text | F.caption)
 async def on_link(message: Message, bot: Bot):
     global waiting
+
     user = message.from_user.id if message.from_user else message.chat.id
+
     if not allowed(user):
         await message.answer("🔒 Этот бот приватный.")
         return
+
     url = extract_url(message.text or message.caption or "")
     if not url:
         await message.answer("❄️ Пришли ссылку на видео (YouTube, Rutube, VK Video…) — и я нарежу клипы!")
         return
+
     if user in active_users:
         await message.answer("⛄ Я ещё режу твоё прошлое видео — подожди немного!")
         return
@@ -366,7 +371,7 @@ async def on_link(message: Message, bot: Bot):
     if not account["unlimited"] and account["free_requests"] <= 0:
         await message.answer(
             "🥶 Бесплатные запросы закончились!\n\n"
-            "🎅 Пригласи друга по своей ссылке, чтобы получить ещё один запрос."
+            "🎅 Пригласи друга, чтобы получить ещё один запрос."
         )
         return
 
@@ -374,28 +379,39 @@ async def on_link(message: Message, bot: Bot):
     s = chat_settings(message.chat.id)
     status = await message.answer("❄️ Принял ссылку! Начинаю…")
     prog = Progress(status)
+
     try:
         queued = semaphore.locked()
         if queued:
             waiting += 1
             prog.set(0, "info", f"Ты в очереди ({waiting}-й) ⏳ Скоро начну!")
             await prog.flush()
+
         async with semaphore:
+            can_process = await database.use_request(user)
+
+            if not can_process:
+                await prog.stop("🥶 Бесплатные запросы закончились!")
+                return
+
             if queued:
                 waiting = max(0, waiting - 1)
+
             prog.set(0, "info", "")
             prog.start()
             await process(message, bot, url, s, prog)
+
     except DownloadError as e:
         await prog.stop(f"🥶 <b>Не получилось</b>\n{html.escape(str(e))}")
         await send_sticker(bot, message.chat.id, "sad")
-    except Exception as e:  # noqa: BLE001
+
+    except Exception as e:
         log.exception("job failed")
         await prog.stop(f"🥶 <b>Что-то замёрзло</b>: <code>{html.escape(str(e)[:300])}</code>\nПопробуй ещё раз.")
         await send_sticker(bot, message.chat.id, "sad")
+
     finally:
         active_users.discard(user)
-
 
 async def process(message: Message, bot: Bot, url: str, s: dict, prog: Progress):
     job_id = uuid.uuid4().hex[:10]
