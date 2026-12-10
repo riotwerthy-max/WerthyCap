@@ -50,7 +50,7 @@ COBALT_API_KEY = os.getenv("COBALT_API_KEY", "").strip() or None
 COOKIES_FILE = os.getenv("COOKIES_FILE", "data/cookies.txt")
 def parse_proxy_list(raw: str) -> list[str]:
     """Accept proxy URLs separated by commas, semicolons or newlines."""
-    entries = re.split(r"[,;\r\n]+", raw or "")
+    entries = re.findall(r"(?:https?://[^\\s,;]+|[^\\s,;]+)", raw or "")
     result = []
     for entry in entries:
         value = entry.strip()
@@ -446,8 +446,16 @@ class WinterProgress:
     """Живой зимний прогресс: проценты загрузки и меняющиеся подсказки."""
 
     TIPS = {
+        "connect": [
+            "🔌 Подключаюсь к источнику видео…",
+            "🌐 Проверяю доступ к сайту…",
+        ],
+        "prepare": [
+            "🔎 Получаю информацию о видео…",
+            "🧭 Определяю доступные форматы…",
+        ],
         "download": [
-            "🛷 Санки везут видео с сервера…",
+            "⬇️ Скачиваю исходное видео…",
             "❄️ Расчищаю сугробы и загружаю кадры…",
             "🎁 Проверяю, чтобы ни один важный момент не потерялся…",
             "☃️ Уже почти поймал видео за хвост…",
@@ -488,7 +496,9 @@ class WinterProgress:
     def render(self) -> str:
         tips = self.TIPS.get(self.stage, self.TIPS["download"])
         tip = tips[self.tip_index % len(tips)]
-        if self.stage == "download" and self.percent <= 0:
+        if self.stage in ("connect", "prepare"):
+            progress = "🔄 Выполняю этап…"
+        elif self.stage == "download" and self.percent <= 0:
             pos = self.tip_index % 10
             cells = ["⬜"] * 10
             cells[pos] = "🟦"
@@ -521,7 +531,7 @@ class WinterProgress:
     def _set_from_thread(self, value: float, stage: str):
         self.stage = stage
         self.percent = max(0.0, min(1.0, value))
-        self.detail = "Загружаю файл. Процент обновляется по данным загрузчика."
+        self.detail = {"connect": "Подключаюсь к сайту.", "prepare": "Получаю данные о видео и доступных форматах.", "download": "Скачиваю видеофайл. Процент зависит от данных сайта."}.get(stage, "Обрабатываю видео.")
 
     async def start(self):
         self.task = asyncio.create_task(self._animate())
@@ -589,7 +599,7 @@ async def process_video(message: Message, url: str, bot: Bot):
 
     try:
         async with job_semaphore:
-            progress.set("download", "Подключаюсь к сайту и получаю видео…", 0.0)
+            progress.set("connect", "Устанавливаю соединение с источником видео.", 0.0)
             info, source = await clipper.download_video(
                 url,
                 job_dir,
