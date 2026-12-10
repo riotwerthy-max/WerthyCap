@@ -193,3 +193,21 @@ async def referral_count(user_id: int) -> int:
         )
         row = await cursor.fetchone()
         return int(row[0] if row else 0)
+
+
+async def set_unlimited(user_id: int, enabled: bool = True) -> None:
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "INSERT INTO users (user_id, free_requests, unlimited, daily_used_date, bonus_requests) "
+            "VALUES (?, 1, ?, NULL, 0) "
+            "ON CONFLICT(user_id) DO UPDATE SET unlimited = excluded.unlimited",
+            (user_id, 1 if enabled else 0),
+        )
+        await db.commit()
+
+
+async def user_count() -> int:
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute("SELECT COUNT(*) FROM users")
+        row = await cursor.fetchone()
+        return int(row[0] if row else 0)
