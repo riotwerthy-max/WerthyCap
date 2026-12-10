@@ -289,10 +289,10 @@ def moments_from_heatmap(heatmap: list[dict], duration: float, length: float, co
     return out
 
 
-async def audio_energy(path: Path, rate: int = 4000, *, progress: Optional[Callable[[float, str], None]] = None, duration: float = 0.0) -> np.ndarray:
+async def audio_energy(path: Path, rate: int = 2000, *, progress: Optional[Callable[[float, str], None]] = None, duration: float = 0.0) -> np.ndarray:
     """Громкость по секундам потоково, без загрузки всей аудиодорожки в RAM."""
     proc = await asyncio.create_subprocess_exec(
-        FFMPEG, "-nostdin", "-v", "error", "-i", str(path), "-vn", "-ac", "1",
+        FFMPEG, "-nostdin", "-v", "error", "-threads", "1", "-i", str(path), "-vn", "-ac", "1",
         "-ar", str(rate), "-f", "s16le", "pipe:1",
         stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
@@ -322,7 +322,13 @@ async def audio_energy(path: Path, rate: int = 4000, *, progress: Optional[Calla
             ratio = min(processed_bytes / expected_bytes, 0.99) if expected_bytes else 0.0
             progress(ratio, "analyze")
             last_report = now
-    await proc.wait()
+    try:
+        await asyncio.wait_for(proc.wait(), timeout=600)
+    except asyncio.TimeoutError:
+        proc.kill()
+        await proc.wait()
+        await stderr_task
+        raise RuntimeError("Анализ аудио занял больше 10 минут. Попробуй видео короче.")
     if progress:
         progress(1.0, "analyze")
     err = await stderr_task
@@ -440,7 +446,7 @@ async def render_clip(src: Path, out: Path, m: Moment, mode: str, max_mb: float)
     budget_kbps = int(min(8000, max(800, (max_mb * 0.92 * 8 * 1024) / dur - 160)))
     base = ["-y", "-hide_banner", "-ss", f"{m.start:.3f}", "-t", f"{dur:.3f}", "-threads", "1", "-i", str(src),
             "-filter_complex", _filter(mode), "-map", "[v]", "-map", "0:a:0?",
-            "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1", "-profile:v", "main", "-r", "30",
+            "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1", "-profile:v", "baseline", "-r", "24",
             "-c:a", "aac", "-b:a", "96k", "-ac", "2", "-ar", "44100", "-movflags", "+faststart"]
     await _run_ffmpeg(base[:-2] + ["-crf", "25", "-maxrate", f"{budget_kbps}k",
                                    "-bufsize", f"{budget_kbps * 2}k", "-movflags", "+faststart", str(out)])
