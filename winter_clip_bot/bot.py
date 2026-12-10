@@ -52,7 +52,7 @@ def parse_proxy_list(raw: str) -> list[str]:
     """Accept full proxy URLs or Webshare IP:PORT rows with shared credentials."""
     username = os.getenv("PROXY_USERNAME", "").strip()
     password = os.getenv("PROXY_PASSWORD", "").strip()
-    entries = re.split(r"[\\s,;]+", raw or "")
+    entries = re.split(r"[\s,;]+", raw or "")
     result = []
     for entry in entries:
         value = entry.strip()
