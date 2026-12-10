@@ -61,7 +61,7 @@ class DownloadError(Exception):
 
 # Наборы клиентов YouTube, которые yt-dlp пробует по очереди, если первый не сработал.
 # None = настройки yt-dlp по умолчанию (самые актуальные).
-PLAYER_CLIENT_SETS = [None, ["tv_simply", "tv"], ["web_safari", "mweb"], ["android_vr", "web_embedded"]]
+PLAYER_CLIENT_SETS = [None, ["web", "mweb", "tv"], ["android_vr", "web_embedded"]]
 
 
 def _ffmpeg_location() -> Optional[str]:
@@ -178,16 +178,17 @@ async def download_video(url: str, workdir: Path, *, proxies: list[Optional[str]
     is_youtube = bool(re.search(r"(youtube\.com|youtu\.be)", url))
     client_sets = PLAYER_CLIENT_SETS if is_youtube else [None]
     last_err = ""
-    for proxy in proxies:
+    for proxy_index, proxy in enumerate(proxies, 1):
         progress(0.0, "connect")
-        for clients in client_sets:
+        log.info("Источник подключения %d/%d: %s", proxy_index, len(proxies), "прокси" if proxy else "напрямую")
+        for client_index, clients in enumerate(client_sets, 1):
             for f in glob.glob(str(workdir / "source.*")):
                 try:
                     os.remove(f)
                 except OSError:
                     pass
             try:
-                log.info("yt-dlp: proxy=%s clients=%s", bool(proxy), clients)
+                log.info("yt-dlp попытка %d/%d: proxy=%s clients=%s", client_index, len(client_sets), bool(proxy), clients)
                 return await asyncio.to_thread(_ytdlp_once, url, workdir, proxy, clients, cookies,
                                                max_duration, progress)
             except DownloadError:
