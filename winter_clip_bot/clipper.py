@@ -81,6 +81,15 @@ def _ytdlp_once(url: str, workdir: Path, proxy: Optional[str], clients, cookies:
             done = d.get("downloaded_bytes") or 0
             if total:
                 progress(min(done / total, 1.0), "download")
+            else:
+                fragment_index = d.get("fragment_index") or 0
+                fragment_count = d.get("fragment_count") or 0
+                if fragment_count:
+                    progress(min(fragment_index / fragment_count, 0.99), "download")
+                else:
+                    progress(0.0, "download")
+        elif d.get("status") == "finished":
+            progress(1.0, "download")
 
     opts = {
         "format": "bv*+ba/b",
