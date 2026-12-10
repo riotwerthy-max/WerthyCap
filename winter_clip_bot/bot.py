@@ -467,7 +467,12 @@ class WinterProgress:
     def render(self) -> str:
         tips = self.TIPS.get(self.stage, self.TIPS["download"])
         tip = tips[self.tip_index % len(tips)]
-        if self.stage == "download":
+        if self.stage == "download" and self.percent <= 0:
+            pos = self.tip_index % 10
+            cells = ["⬜"] * 10
+            cells[pos] = "🟦"
+            progress = "".join(cells) + "  ЗАГРУЗКА…"
+        elif self.stage == "download":
             progress = self.bar(self.percent)
         elif self.stage == "analyze":
             progress = self.bar(1.0)
@@ -691,10 +696,20 @@ async def webhook_handler(request: web.Request) -> web.Response:
             return web.Response(status=403, text="forbidden")
     try:
         data = await request.json()
+        update_id = int(data.get("update_id", 0))
+        seen = request.app["seen_updates"]
+        if update_id in seen:
+            return web.Response(text="duplicate")
+        seen.add(update_id)
+        if len(seen) > 2000:
+            seen.clear()
+            seen.add(update_id)
         update = Update.model_validate(data, context={"bot": bot})
-        await request.app["dp"].feed_update(bot, update)
+        task = asyncio.create_task(request.app["dp"].feed_update(bot, update))
+        request.app["background_tasks"].add(task)
+        task.add_done_callback(request.app["background_tasks"].discard)
     except Exception:
-        log.exception("Ошибка обработки Telegram update")
+        log.exception("Ошибка принятия Telegram update")
         return web.Response(status=500, text="update failed")
     return web.Response(text="ok")
 
@@ -707,6 +722,8 @@ async def run_webhook(bot: Bot, dp: Dispatcher):
     app = web.Application()
     app["bot"] = bot
     app["dp"] = dp
+    app["seen_updates"] = set()
+    app["background_tasks"] = set()
     app.router.add_get("/", health_handler)
     app.router.add_get("/health", health_handler)
     app.router.add_post("/webhook", webhook_handler)
