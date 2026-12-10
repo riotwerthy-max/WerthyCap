@@ -73,7 +73,7 @@ def parse_proxy_list(raw: str) -> list[str]:
     return list(dict.fromkeys(result))
 
 PROXIES = parse_proxy_list(os.getenv("PROXY", ""))
-TRY_DIRECT = os.getenv("TRY_DIRECT", "1") == "1"
+TRY_DIRECT = os.getenv("TRY_DIRECT", "0") == "1"
 CLIPS_COUNT = max(1, min(10, int(os.getenv("CLIPS_COUNT", "5"))))
 CLIP_SECONDS = max(5, int(os.getenv("CLIP_SECONDS", "45")))
 MAX_VIDEO_MINUTES = max(1, int(os.getenv("MAX_VIDEO_MINUTES", "180")))
@@ -595,9 +595,10 @@ async def process_video(message: Message, url: str, bot: Bot):
     job_dir = WORK / f"{user_id}_{uuid.uuid4().hex[:10]}"
     job_dir.mkdir(parents=True, exist_ok=True)
     settings = user_settings(user_id)
-    proxies = ([None] if TRY_DIRECT else []) + PROXIES
+    proxies = PROXIES + ([None] if TRY_DIRECT else [])
     if not proxies:
         proxies = [None]
+    log.info("Конфигурация загрузки: прокси=%d, прямое подключение=%s", len(PROXIES), TRY_DIRECT)
     cookies_path = Path(COOKIES_FILE)
     if not cookies_path.is_absolute():
         cookies_path = BASE / cookies_path
