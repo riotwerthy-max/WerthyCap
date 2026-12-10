@@ -2,5 +2,6 @@ aiogram>=3.13,<4
 yt-dlp[default]
 numpy
 python-dotenv
+aiohttp
 aiohttp-socks
 aiosqlite
