@@ -421,6 +421,7 @@ async def on_sticker(message: Message):
 
 
 async def webhook_handler(request: web.Request) -> web.Response:
+    log.info("Получен запрос Telegram webhook")
     bot: Bot = request.app["bot"]
     if WEBHOOK_SECRET:
         received = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
@@ -461,7 +462,9 @@ async def run_webhook(bot: Bot, dp: Dispatcher):
         allowed_updates=dp.resolve_used_update_types(),
         drop_pending_updates=False,
     )
+    info = await bot.get_webhook_info()
     log.info("Webhook запущен: %s, port=%s", webhook_target, port)
+    log.info("Webhook status: url=%s, pending=%s, last_error=%s, allowed_updates=%s", info.url, info.pending_update_count, info.last_error_message, info.allowed_updates)
     try:
         await asyncio.Event().wait()
     finally:
