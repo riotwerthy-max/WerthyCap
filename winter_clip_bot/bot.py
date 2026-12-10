@@ -48,7 +48,28 @@ TG_PROXY = os.getenv("TG_PROXY", "").strip() or None
 COBALT_API_URL = os.getenv("COBALT_API_URL", "").strip() or None
 COBALT_API_KEY = os.getenv("COBALT_API_KEY", "").strip() or None
 COOKIES_FILE = os.getenv("COOKIES_FILE", "data/cookies.txt")
-PROXIES = [p.strip() for p in os.getenv("PROXY", "").split(",") if p.strip()]
+def parse_proxy_list(raw: str) -> list[str]:
+    """Accept proxy URLs separated by commas, semicolons or newlines."""
+    entries = re.split(r"[,;\\r\\n]+", raw or "")
+    result = []
+    for entry in entries:
+        value = entry.strip()
+        if not value:
+            continue
+        if "://" not in value:
+            # Supports provider rows: host:port:username:password
+            parts = value.split(":")
+            if len(parts) == 4:
+                host, port, username, password = parts
+                value = f"http://{username}:{password}@{host}:{port}"
+            else:
+                log.warning("Пропускаю прокси с неизвестным форматом")
+                continue
+        result.append(value)
+    return list(dict.fromkeys(result))
+
+
+PROXIES = parse_proxy_list(os.getenv("PROXY", ""))
 TRY_DIRECT = os.getenv("TRY_DIRECT", "1") == "1"
 CLIPS_COUNT = max(1, min(10, int(os.getenv("CLIPS_COUNT", "5"))))
 CLIP_SECONDS = max(5, int(os.getenv("CLIP_SECONDS", "45")))
