@@ -61,7 +61,8 @@ class DownloadError(Exception):
 
 # Наборы клиентов YouTube, которые yt-dlp пробует по очереди, если первый не сработал.
 # None = настройки yt-dlp по умолчанию (самые актуальные).
-PLAYER_CLIENT_SETS = [None, ["web", "mweb", "tv"], ["android_vr", "web_embedded"]]
+# На бесплатном Render (512 MiB) используем JS-less YouTube clients.
+PLAYER_CLIENT_SETS = [None, ["android_vr"], ["visionos"]]
 
 
 def _ffmpeg_location() -> Optional[str]:
@@ -100,11 +101,13 @@ def _ytdlp_once(url: str, workdir: Path, proxy: Optional[str], clients, cookies:
         "playlist_items": "1",
         "quiet": True,
         "no_warnings": True,
+        "js_runtimes": {},  # не запускать Deno/V8 на инстансе с 512 MiB RAM
+        "cachedir": False,
         "noprogress": True,
         "retries": 5,
         "fragment_retries": 10,
         "extractor_retries": 3,
-        "concurrent_fragment_downloads": 4,
+        "concurrent_fragment_downloads": 1,
         "socket_timeout": 30,
         "geo_bypass": True,
         "progress_hooks": [hook],
@@ -150,7 +153,7 @@ def explain_error(text: str) -> str:
                 "и/или файл cookies.txt (COOKIES_FILE). Инструкция в README.")
     if "private video" in t:
         return "Это приватное видео 🔒 — его нельзя скачать."
-    if "age" in t and ("confirm" in t or "restricted" in t):
+    if re.search(r"\\bage\\b", t) and ("confirm" in t or "restricted" in t):
         return "Видео 18+ — нужен cookies.txt от аккаунта, где подтверждён возраст."
     if "video unavailable" in t or "not available" in t:
         return "Видео недоступно (удалено или заблокировано в регионе). Попробуй с PROXY из другой страны."
@@ -287,20 +290,34 @@ def moments_from_heatmap(heatmap: list[dict], duration: float, length: float, co
 
 
 async def audio_energy(path: Path, rate: int = 4000) -> np.ndarray:
-    """Громкость (dB) по секундам."""
+    """Громкость по секундам потоково, без загрузки всей аудиодорожки в RAM."""
     proc = await asyncio.create_subprocess_exec(
-        FFMPEG, "-nostdin", "-v", "error", "-i", str(path), "-vn", "-ac", "1", "-ar", str(rate), "-f", "s16le", "pipe:1",
-        stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-    raw, _ = await proc.communicate()
-    if not raw:
-        return np.array([])
-    pcm = np.frombuffer(raw[: len(raw) // 2 * 2], dtype=np.int16).astype(np.float32) / 32768.0
-    n = len(pcm) // rate
-    if n == 0:
-        return np.array([])
-    sec = pcm[: n * rate].reshape(n, rate)
-    rms = np.sqrt(np.mean(sec ** 2, axis=1) + 1e-10)
-    return 20 * np.log10(rms + 1e-6)
+        FFMPEG, "-nostdin", "-v", "error", "-i", str(path), "-vn", "-ac", "1",
+        "-ar", str(rate), "-f", "s16le", "pipe:1",
+        stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    stderr_task = asyncio.create_task(proc.stderr.read())
+    bytes_per_second = rate * 2
+    buffer = bytearray()
+    levels: list[float] = []
+    while True:
+        chunk = await proc.stdout.read(256 * 1024)
+        if not chunk:
+            break
+        buffer.extend(chunk)
+        whole = (len(buffer) // bytes_per_second) * bytes_per_second
+        if whole:
+            pcm = np.frombuffer(memoryview(buffer)[:whole], dtype=np.int16).reshape(-1, rate)
+            rms = np.sqrt(np.mean(pcm.astype(np.float32) ** 2, axis=1) / (32768.0 ** 2) + 1e-10)
+            levels.extend((20 * np.log10(rms + 1e-6)).tolist())
+            del pcm
+            del buffer[:whole]
+    await proc.wait()
+    err = await stderr_task
+    if proc.returncode != 0:
+        log.warning("ffmpeg audio analysis returned %s: %s", proc.returncode, err.decode("utf-8", "ignore")[-300:])
+    return np.asarray(levels, dtype=np.float32)
 
 
 def moments_from_audio(db: np.ndarray, duration: float, length: float, count: int,
@@ -395,7 +412,7 @@ def _filter(mode: str) -> str:
 
 async def _run_ffmpeg(args: list[str]) -> None:
     proc = await asyncio.create_subprocess_exec(
-        FFMPEG, "-nostdin", *args, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
+        FFMPEG, "-nostdin", "-threads", "1", "-filter_threads", "1", *args, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
     _, err = await proc.communicate()
     if proc.returncode != 0:
         raise RuntimeError("ffmpeg: " + err.decode("utf-8", "ignore")[-800:])
