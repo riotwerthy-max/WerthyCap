@@ -77,7 +77,7 @@ TRY_DIRECT = os.getenv("TRY_DIRECT", "0") == "1"
 CLIPS_COUNT = max(1, min(10, int(os.getenv("CLIPS_COUNT", "5"))))
 CLIP_SECONDS = max(5, int(os.getenv("CLIP_SECONDS", "45")))
 MAX_VIDEO_MINUTES = max(1, int(os.getenv("MAX_VIDEO_MINUTES", "180")))
-MAX_PARALLEL_JOBS = max(1, int(os.getenv("MAX_PARALLEL_JOBS", "2")))
+MAX_PARALLEL_JOBS = max(1, int(os.getenv("MAX_PARALLEL_JOBS", "1")))
 MAX_FILE_MB = 48.0
 PRICE_STARS = 100
 PAYLOAD_UNLIMITED = "werthy_unlimited_100"
