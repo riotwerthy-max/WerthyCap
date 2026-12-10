@@ -6,6 +6,6 @@ COPY --from=denoland/deno:bin /deno /usr/local/bin/deno
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY bot.py clipper.py ./
+COPY bot.py clipper.py database.py ./
 # при каждом старте обновляем yt-dlp — YouTube регулярно ломает старые версии
 CMD ["sh", "-c", "pip install -q -U --no-cache-dir 'yt-dlp[default]' || true; python bot.py"]
