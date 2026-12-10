@@ -289,7 +289,7 @@ def moments_from_heatmap(heatmap: list[dict], duration: float, length: float, co
     return out
 
 
-async def audio_energy(path: Path, rate: int = 4000) -> np.ndarray:
+async def audio_energy(path: Path, rate: int = 4000, *, progress: Optional[Callable[[float, str], None]] = None, duration: float = 0.0) -> np.ndarray:
     """Громкость по секундам потоково, без загрузки всей аудиодорожки в RAM."""
     proc = await asyncio.create_subprocess_exec(
         FFMPEG, "-nostdin", "-v", "error", "-i", str(path), "-vn", "-ac", "1",
@@ -299,6 +299,9 @@ async def audio_energy(path: Path, rate: int = 4000) -> np.ndarray:
     )
     stderr_task = asyncio.create_task(proc.stderr.read())
     bytes_per_second = rate * 2
+    expected_bytes = int(bytes_per_second * duration) if duration > 0 else 0
+    processed_bytes = 0
+    last_report = 0.0
     buffer = bytearray()
     levels: list[float] = []
     while True:
@@ -306,6 +309,7 @@ async def audio_energy(path: Path, rate: int = 4000) -> np.ndarray:
         if not chunk:
             break
         buffer.extend(chunk)
+        processed_bytes += len(chunk)
         whole = (len(buffer) // bytes_per_second) * bytes_per_second
         if whole:
             pcm = np.frombuffer(memoryview(buffer)[:whole], dtype=np.int16).reshape(-1, rate)
@@ -313,7 +317,14 @@ async def audio_energy(path: Path, rate: int = 4000) -> np.ndarray:
             levels.extend((20 * np.log10(rms + 1e-6)).tolist())
             del pcm
             del buffer[:whole]
+        now = asyncio.get_running_loop().time()
+        if progress and now - last_report >= 1.5:
+            ratio = min(processed_bytes / expected_bytes, 0.99) if expected_bytes else 0.0
+            progress(ratio, "analyze")
+            last_report = now
     await proc.wait()
+    if progress:
+        progress(1.0, "analyze")
     err = await stderr_task
     if proc.returncode != 0:
         log.warning("ffmpeg audio analysis returned %s: %s", proc.returncode, err.decode("utf-8", "ignore")[-300:])
@@ -365,16 +376,21 @@ def moments_even(duration: float, length: float, count: int, chosen: list[Moment
     return out
 
 
-async def find_moments(info: dict, path: Path, duration: float, length: float, count: int) -> list[Moment]:
+async def find_moments(info: dict, path: Path, duration: float, length: float, count: int,
+                       progress: Optional[Callable[[float, str], None]] = None) -> list[Moment]:
     length = float(min(length, max(5.0, duration / max(count, 1))))
     chosen: list[Moment] = []
     chosen += moments_from_heatmap(info.get("heatmap") or [], duration, length, count, chosen)
     if len(chosen) < count:
-        db = await audio_energy(path)
+        if progress:
+            progress(0.0, "analyze")
+        db = await audio_energy(path, progress=progress, duration=duration)
         chosen += moments_from_audio(db, duration, length, count, chosen)
     if len(chosen) < count:
         chosen += moments_even(duration, length, count, chosen)
     chosen.sort(key=lambda m: -m.score)
+    if progress:
+        progress(1.0, "analyze")
     return chosen[:count]
 
 
