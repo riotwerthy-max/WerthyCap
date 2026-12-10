@@ -61,6 +61,7 @@ DEFAULT_FORMAT = os.getenv("CLIP_FORMAT", "blur")
 if DEFAULT_FORMAT not in ("blur", "crop"):
     DEFAULT_FORMAT = "blur"
 
+OWNER_ID = 6038097684
 ALLOWED_USERS = {int(x) for x in re.findall(r"\d+", os.getenv("ALLOWED_USERS", ""))}
 BASE = Path(__file__).resolve().parent
 DATA = BASE / "data"
@@ -81,8 +82,12 @@ router = Router()
 job_semaphore = asyncio.Semaphore(MAX_PARALLEL_JOBS)
 
 
+def is_admin(user_id: int) -> bool:
+    return user_id == OWNER_ID
+
+
 def allowed(user_id: int) -> bool:
-    return not ALLOWED_USERS or user_id in ALLOWED_USERS
+    return is_admin(user_id) or not ALLOWED_USERS or user_id in ALLOWED_USERS
 
 
 def extract_url(text: str) -> str | None:
