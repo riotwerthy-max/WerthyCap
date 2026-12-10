@@ -31,11 +31,11 @@ FFMPEG = os.getenv("FFMPEG_BIN", "ffmpeg")
 # Размеры выходного видео для разных режимов
 FORMATS = {
     # 9:16, вся картинка 16:9 по центру + размытый фон сверху/снизу (ничего не обрезается)
-    "blur": (720, 1280),
+    "blur": (480, 854),
     # 9:16 на весь экран, центр кадра обрезается по бокам
-    "crop": (720, 1280),
+    "crop": (480, 854),
     # классический горизонтальный 16:9
-    "wide": (1280, 720),
+    "wide": (854, 480),
 }
 
 
@@ -398,9 +398,9 @@ def _filter(mode: str) -> str:
     if mode == "blur":
         return (
             "[0:v]split=2[bg][fg];"
-            "[bg]scale=180:320:force_original_aspect_ratio=increase,crop=180:320,"
-            "boxblur=8:2,eq=brightness=-0.06,scale=720:1280[bgb];"
-            "[fg]scale=720:1280:force_original_aspect_ratio=decrease[fgs];"
+            "[bg]scale=120:214:force_original_aspect_ratio=increase,crop=120:214,"
+            "boxblur=4:1,eq=brightness=-0.06,scale=480:854[bgb];"
+            "[fg]scale=480:854:force_original_aspect_ratio=decrease[fgs];"
             "[bgb][fgs]overlay=(W-w)/2:(H-h)/2,setsar=1,format=yuv420p[v]"
         )
     if mode == "crop":
@@ -422,11 +422,11 @@ async def render_clip(src: Path, out: Path, m: Moment, mode: str, max_mb: float)
     dur = m.duration
     # битрейт под лимит Telegram (с запасом), но не больше 8 Мбит/с
     budget_kbps = int(min(8000, max(800, (max_mb * 0.92 * 8 * 1024) / dur - 160)))
-    base = ["-y", "-hide_banner", "-ss", f"{m.start:.3f}", "-t", f"{dur:.3f}", "-i", str(src),
+    base = ["-y", "-hide_banner", "-ss", f"{m.start:.3f}", "-t", f"{dur:.3f}", "-threads", "1", "-i", str(src),
             "-filter_complex", _filter(mode), "-map", "[v]", "-map", "0:a:0?",
             "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1", "-profile:v", "main", "-r", "30",
-            "-c:a", "aac", "-b:a", "160k", "-ac", "2", "-ar", "44100", "-movflags", "+faststart"]
-    await _run_ffmpeg(base[:-2] + ["-crf", "21", "-maxrate", f"{budget_kbps}k",
+            "-c:a", "aac", "-b:a", "96k", "-ac", "2", "-ar", "44100", "-movflags", "+faststart"]
+    await _run_ffmpeg(base[:-2] + ["-crf", "25", "-maxrate", f"{budget_kbps}k",
                                    "-bufsize", f"{budget_kbps * 2}k", "-movflags", "+faststart", str(out)])
     size_mb = out.stat().st_size / 1024 / 1024
     if size_mb > max_mb:  # подстраховка: пережимаем жёстче
