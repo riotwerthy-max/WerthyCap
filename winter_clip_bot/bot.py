@@ -1,3 +1,5 @@
+from aiohttp import web
+from aiogram.types import Update
 """
 ❄️☃️ Winter Clip Bot — Telegram-бот, который режет видео на 5 эпичных клипов
 для TikTok / YouTube Shorts / Reels.
@@ -458,7 +460,49 @@ async def main():
     asyncio.create_task(janitor())
     me = await bot.get_me()
     log.info("☃️ Бот @%s запущен", me.username)
-    await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
+        webhook_url = os.getenv("WEBHOOK_URL", "").rstrip("/")
+    webhook_secret = os.getenv("WEBHOOK_SECRET", "").strip()
+
+    if not webhook_url or not webhook_secret:
+        raise SystemExit("❌ Укажи WEBHOOK_URL и WEBHOOK_SECRET в Render Environment")
+
+    async def health(request):
+        return web.Response(text="WerthyCap is running")
+
+    async def telegram_webhook(request):
+        if request.headers.get("X-Telegram-Bot-Api-Secret-Token") != webhook_secret:
+            return web.Response(status=403)
+
+        data = await request.json()
+        update = Update.model_validate(data, context={"bot": bot})
+        await dp.feed_update(bot, update)
+        return web.Response(text="OK")
+
+    app = web.Application()
+    app.router.add_get("/", health)
+    app.router.add_post("/webhook", telegram_webhook)
+
+    runner = web.AppRunner(app)
+    await runner.setup()
+
+    port = int(os.getenv("PORT", "10000"))
+    site = web.TCPSite(runner, "0.0.0.0", port)
+    await site.start()
+
+    await bot.set_webhook(
+        f"{webhook_url}/webhook",
+        secret_token=webhook_secret,
+        allowed_updates=dp.resolve_used_update_types()
+    )
+
+    log.info("☃️ WerthyCap запущен через Webhook")
+
+    try:
+        await asyncio.Event().wait()
+    finally:
+        await bot.delete_webhook()
+        await runner.cleanup()
+        await bot.session.close()
 
 
 if __name__ == "__main__":
