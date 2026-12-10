@@ -1,21 +1,19 @@
 """
 Winter Clip Bot / WerthyCap
-Aiogram 3 + SQLite + Telegram Stars + Render webhook.
+Aiogram 3, SQLite, Telegram Stars, Render webhook.
 """
-
 from __future__ import annotations
 
 import asyncio
 import html
+import json
 import logging
 import os
-import random
 import re
 import shutil
-import time
 import uuid
 from pathlib import Path
-from typing import Optional
+from urllib.parse import urlparse
 
 from aiohttp import web
 from dotenv import load_dotenv
@@ -25,72 +23,482 @@ load_dotenv()
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.client.default import DefaultBotProperties
 from aiogram.client.session.aiohttp import AiohttpSession
-from aiogram.client.telegram import TelegramAPIServer
 from aiogram.enums import ParseMode
 from aiogram.filters import Command, CommandStart
 from aiogram.types import (
-    BotCommand,
-    CallbackQuery,
-    FSInputFile,
-    InlineKeyboardButton,
-    InlineKeyboardMarkup,
-    LabeledPrice,
-    Message,
-    PreCheckoutQuery,
-    Update,
+    BotCommand, CallbackQuery, FSInputFile, InlineKeyboardButton,
+    InlineKeyboardMarkup, LabeledPrice, Message, PreCheckoutQuery, Update,
 )
 
 import clipper
 import database
 from clipper import DownloadError, fmt_time, safe_name
 
-
-# -------------------- CONFIG --------------------
-
-BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
-WEBHOOK_URL = os.getenv("WEBHOOK_URL", "").strip().rstrip("/")
-WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET", "").strip()
-
-TG_PROXY = os.getenv("TG_PROXY", "").strip() or None
-TG_API_URL = os.getenv("TG_API_URL", "").strip() or None
-COBALT_API_URL = os.getenv("COBALT_API_URL", "").strip() or None
-COBALT_API_KEY = os.getenv("COBALT_API_KEY", "").strip() or None
-
-PROXIES = [p.strip() for p in os.getenv("PROXY", "").split(",") if p.strip()]
-TRY_DIRECT = os.getenv("TRY_DIRECT", "1") == "1"
-COOKIES_FILE = os.getenv("COOKIES_FILE", "data/cookies.txt")
-
-CLIPS_COUNT = int(os.getenv("CLIPS_COUNT", "5"))
-CLIP_SECONDS = int(os.getenv("CLIP_SECONDS", "45"))
-MAX_VIDEO_MINUTES = int(os.getenv("MAX_VIDEO_MINUTES", "180"))
-MAX_PARALLEL_JOBS = int(os.getenv("MAX_PARALLEL_JOBS", "2"))
-CACHE_MINUTES = int(os.getenv("CACHE_MINUTES", "60"))
-MAX_FILE_MB = 1950.0 if TG_API_URL else 48.0
-
-DEFAULT_FORMAT = os.getenv("CLIP_FORMAT", "blur")
-if DEFAULT_FORMAT not in ("blur", "crop"):
-    DEFAULT_FORMAT = "blur"
-
-ALLOWED_USERS = {
-    int(x) for x in re.findall(r"\d+", os.getenv("ALLOWED_USERS", ""))
-}
-STICKER_SET = os.getenv("STICKER_SET", "").strip()
-
-PRICE_STARS = 100
-PAYLOAD_UNLIMITED = "werthy_unlimited_100"
-
-BASE = Path(__file__).resolve().parent
-WORK = BASE / "work"
-DATA = BASE / "data"
-DATA.mkdir(exist_ok=True)
-
-SETTINGS_FILE = DATA / "settings.json"
-STICKERS_FILE = DATA / "stickers.json"
-
 logging.basicConfig(
-    level=logging.INFO,
+    level=os.getenv("LOG_LEVEL", "INFO").upper(),
     format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
 )
 log = logging.getLogger("werthycap")
 
+BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
+WEBHOOK_URL = os.getenv("WEBHOOK_URL", "").strip().rstrip("/")
+WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET", "").strip()
+TG_PROXY = os.getenv("TG_PROXY", "").strip() or None
+COBALT_API_URL = os.getenv("COBALT_API_URL", "").strip() or None
+COBALT_API_KEY = os.getenv("COBALT_API_KEY", "").strip() or None
+COOKIES_FILE = os.getenv("COOKIES_FILE", "data/cookies.txt")
+PROXIES = [p.strip() for p in os.getenv("PROXY", "").split(",") if p.strip()]
+TRY_DIRECT = os.getenv("TRY_DIRECT", "1") == "1"
+CLIPS_COUNT = max(1, min(10, int(os.getenv("CLIPS_COUNT", "5"))))
+CLIP_SECONDS = max(5, int(os.getenv("CLIP_SECONDS", "45")))
+MAX_VIDEO_MINUTES = max(1, int(os.getenv("MAX_VIDEO_MINUTES", "180")))
+MAX_PARALLEL_JOBS = max(1, int(os.getenv("MAX_PARALLEL_JOBS", "2")))
+MAX_FILE_MB = 48.0
+PRICE_STARS = 100
+PAYLOAD_UNLIMITED = "werthy_unlimited_100"
+DEFAULT_FORMAT = os.getenv("CLIP_FORMAT", "blur")
+if DEFAULT_FORMAT not in ("blur", "crop"):
+    DEFAULT_FORMAT = "blur"
+
+ALLOWED_USERS = {int(x) for x in re.findall(r"\d+", os.getenv("ALLOWED_USERS", ""))}
+BASE = Path(__file__).resolve().parent
+DATA = BASE / "data"
+WORK = BASE / "work"
+DATA.mkdir(parents=True, exist_ok=True)
+WORK.mkdir(parents=True, exist_ok=True)
+SETTINGS_FILE = DATA / "settings.json"
+
 router = Router()
+job_semaphore = asyncio.Semaphore(MAX_PARALLEL_JOBS)
+
+
+def allowed(user_id: int) -> bool:
+    return not ALLOWED_USERS or user_id in ALLOWED_USERS
+
+
+def extract_url(text: str) -> str | None:
+    match = re.search(r"https?://[^\s<>]+", text or "", re.IGNORECASE)
+    if not match:
+        return None
+    return match.group(0).rstrip(".,!?)»]}")
+
+
+def load_settings() -> dict:
+    try:
+        data = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_settings(data: dict) -> None:
+    SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    SETTINGS_FILE.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def user_settings(user_id: int) -> dict:
+    data = load_settings()
+    value = data.get(str(user_id), {})
+    if not isinstance(value, dict):
+        value = {}
+    return {
+        "format": value.get("format", DEFAULT_FORMAT) if value.get("format") in ("blur", "crop") else DEFAULT_FORMAT,
+        "length": int(value.get("length", CLIP_SECONDS)) if str(value.get("length", CLIP_SECONDS)).isdigit() else CLIP_SECONDS,
+    }
+
+
+def set_user_setting(user_id: int, key: str, value) -> None:
+    data = load_settings()
+    current = data.setdefault(str(user_id), {})
+    current[key] = value
+    save_settings(data)
+
+
+def main_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="Баланс", callback_data="balance"),
+         InlineKeyboardButton(text="Купить безлимит — 100 ⭐", callback_data="buy")],
+        [InlineKeyboardButton(text="Пригласить друга", callback_data="ref"),
+         InlineKeyboardButton(text="Настройки", callback_data="settings")],
+    ])
+
+
+def settings_keyboard(user_id: int) -> InlineKeyboardMarkup:
+    s = user_settings(user_id)
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=("Размытый фон ✓" if s["format"] == "blur" else "Размытый фон"),
+                              callback_data="format:blur"),
+         InlineKeyboardButton(text=("Обрезка ✓" if s["format"] == "crop" else "Обрезка"),
+                              callback_data="format:crop")],
+        [InlineKeyboardButton(text=f"15 сек{' ✓' if s['length'] == 15 else ''}", callback_data="length:15"),
+         InlineKeyboardButton(text=f"30 сек{' ✓' if s['length'] == 30 else ''}", callback_data="length:30"),
+         InlineKeyboardButton(text=f"45 сек{' ✓' if s['length'] == 45 else ''}", callback_data="length:45"),
+         InlineKeyboardButton(text=f"60 сек{' ✓' if s['length'] == 60 else ''}", callback_data="length:60")],
+        [InlineKeyboardButton(text="Назад", callback_data="home")],
+    ])
+
+
+async def balance_text(user_id: int) -> str:
+    u = await database.get_user(user_id)
+    if u["unlimited"]:
+        return "Тариф: вечный безлимит.\nЗапросы не ограничены."
+    daily = "доступен" if u["daily_available"] else "использован"
+    return (
+        f"Ежедневный бесплатный запрос: {daily}\n"
+        f"Бонусные запросы: {u['bonus_requests']}\n"
+        "Безлимит навсегда: 100 ⭐"
+    )
+
+
+async def send_invoice(bot: Bot, chat_id: int, user_id: int) -> None:
+    await database.register_user(user_id)
+    await bot.send_invoice(
+        chat_id=chat_id,
+        title="WorthyCap — вечный безлимит",
+        description="Разовая покупка. Неограниченное количество нарезок навсегда.",
+        payload=PAYLOAD_UNLIMITED,
+        provider_token="",
+        currency="XTR",
+        prices=[LabeledPrice(label="Вечный безлимит", amount=PRICE_STARS)],
+    )
+
+
+@router.message(CommandStart())
+async def cmd_start(message: Message, bot: Bot):
+    user_id = message.from_user.id
+    if not allowed(user_id):
+        await message.answer("Этот бот сейчас закрыт для твоего аккаунта.")
+        return
+    args = (message.text or "").split(maxsplit=1)
+    referrer_id = None
+    if len(args) > 1:
+        m = re.fullmatch(r"ref_(\d+)", args[1].strip())
+        if m:
+            referrer_id = int(m.group(1))
+    is_new, referral_awarded = await database.register_user(user_id, referrer_id)
+    if referral_awarded:
+        try:
+            await bot.send_message(referrer_id, "Твой друг присоединился! Начислен 1 бонусный запрос.")
+        except Exception:
+            log.exception("Не удалось отправить уведомление пригласившему")
+    await message.answer(
+        "Привет! Пришли ссылку на видео — я нарежу его на короткие клипы для Shorts, TikTok и Reels.\n\n"
+        "У тебя есть 1 бесплатный запрос каждый день. За каждого нового приглашённого друга — ещё 1 запрос.\n"
+        "Можно купить вечный безлимит за 100 ⭐.",
+        reply_markup=main_keyboard(),
+    )
+
+
+@router.message(Command("help"))
+async def cmd_help(message: Message):
+    await message.answer(
+        "Как пользоваться:\n"
+        "1. Отправь ссылку на видео.\n"
+        "2. Дождись обработки.\n"
+        "3. Получи готовые клипы.\n\n"
+        "/balance — баланс запросов\n"
+        "/buy — вечный безлимит за 100 Stars\n"
+        "/ref — пригласительная ссылка\n"
+        "/settings — формат и длина клипа"
+    )
+
+
+@router.message(Command("balance"))
+async def cmd_balance(message: Message):
+    if not allowed(message.from_user.id):
+        return
+    await message.answer(await balance_text(message.from_user.id), reply_markup=main_keyboard())
+
+
+@router.message(Command("buy"))
+async def cmd_buy(message: Message, bot: Bot):
+    if not allowed(message.from_user.id):
+        return
+    await send_invoice(bot, message.chat.id, message.from_user.id)
+
+
+@router.message(Command("ref"))
+async def cmd_ref(message: Message, bot: Bot):
+    if not allowed(message.from_user.id):
+        return
+    me = await bot.get_me()
+    link = f"https://t.me/{me.username}?start=ref_{message.from_user.id}"
+    await message.answer(
+        "Твоя пригласительная ссылка:\n"
+        f"{html.escape(link)}\n\n"
+        "Когда новый пользователь впервые запустит бота по этой ссылке, тебе начислится 1 запрос.",
+        reply_markup=main_keyboard(),
+    )
+
+
+@router.message(Command("settings"))
+async def cmd_settings(message: Message):
+    if not allowed(message.from_user.id):
+        return
+    await message.answer("Настройки клипов:", reply_markup=settings_keyboard(message.from_user.id))
+
+
+@router.pre_checkout_query()
+async def on_pre_checkout(query: PreCheckoutQuery):
+    if (query.invoice_payload != PAYLOAD_UNLIMITED or
+            query.currency != "XTR" or query.total_amount != PRICE_STARS):
+        await query.answer(ok=False, error_message="Платёж не прошёл проверку. Напиши в поддержку.")
+        return
+    await query.answer(ok=True)
+
+
+@router.message(F.successful_payment)
+async def on_successful_payment(message: Message):
+    payment = message.successful_payment
+    if not payment:
+        return
+    if payment.invoice_payload != PAYLOAD_UNLIMITED or payment.currency != "XTR" or payment.total_amount != PRICE_STARS:
+        log.error("Получен платёж с неожиданными параметрами от user_id=%s", message.from_user.id)
+        await message.answer("Платёж получен, но его параметры требуют проверки. Напиши в поддержку.")
+        return
+    ok = await database.activate_unlimited(
+        user_id=message.from_user.id,
+        charge_id=payment.telegram_payment_charge_id,
+        amount=payment.total_amount,
+        currency=payment.currency,
+        payload=payment.invoice_payload,
+    )
+    if ok:
+        await message.answer("Оплата прошла! Вечный безлимит активирован.", reply_markup=main_keyboard())
+    else:
+        await message.answer("Этот платёж уже был обработан. Безлимит остаётся активным.", reply_markup=main_keyboard())
+
+
+@router.callback_query(F.data == "balance")
+async def cb_balance(query: CallbackQuery):
+    if not allowed(query.from_user.id):
+        await query.answer()
+        return
+    await query.message.answer(await balance_text(query.from_user.id), reply_markup=main_keyboard())
+    await query.answer()
+
+
+@router.callback_query(F.data == "buy")
+async def cb_buy(query: CallbackQuery, bot: Bot):
+    if not allowed(query.from_user.id):
+        await query.answer()
+        return
+    await send_invoice(bot, query.message.chat.id, query.from_user.id)
+    await query.answer()
+
+
+@router.callback_query(F.data == "ref")
+async def cb_ref(query: CallbackQuery, bot: Bot):
+    if not allowed(query.from_user.id):
+        await query.answer()
+        return
+    me = await bot.get_me()
+    link = f"https://t.me/{me.username}?start=ref_{query.from_user.id}"
+    await query.message.answer(f"Твоя пригласительная ссылка:\n{html.escape(link)}")
+    await query.answer()
+
+
+@router.callback_query(F.data == "settings")
+async def cb_settings(query: CallbackQuery):
+    await query.message.answer("Настройки клипов:", reply_markup=settings_keyboard(query.from_user.id))
+    await query.answer()
+
+
+@router.callback_query(F.data.startswith("format:"))
+async def cb_format(query: CallbackQuery):
+    value = query.data.split(":", 1)[1]
+    if value in ("blur", "crop"):
+        set_user_setting(query.from_user.id, "format", value)
+    await query.message.edit_reply_markup(reply_markup=settings_keyboard(query.from_user.id))
+    await query.answer("Сохранено")
+
+
+@router.callback_query(F.data.startswith("length:"))
+async def cb_length(query: CallbackQuery):
+    try:
+        value = int(query.data.split(":", 1)[1])
+    except ValueError:
+        await query.answer()
+        return
+    if value in (15, 30, 45, 60):
+        set_user_setting(query.from_user.id, "length", value)
+    await query.message.edit_reply_markup(reply_markup=settings_keyboard(query.from_user.id))
+    await query.answer("Сохранено")
+
+
+@router.callback_query(F.data == "home")
+async def cb_home(query: CallbackQuery):
+    await query.message.answer("Главное меню:", reply_markup=main_keyboard())
+    await query.answer()
+
+
+async def process_video(message: Message, url: str, bot: Bot):
+    user_id = message.from_user.id
+    credit = await database.consume_request(user_id)
+    if not credit:
+        await message.answer(
+            "Бесплатный запрос на сегодня уже использован.\n"
+            "Пригласи друга командой /ref или купи вечный безлимит командой /buy.",
+            reply_markup=main_keyboard(),
+        )
+        return
+
+    status = await message.answer("Скачиваю видео и ищу лучшие моменты…")
+    job_dir = WORK / f"{user_id}_{uuid.uuid4().hex[:10]}"
+    job_dir.mkdir(parents=True, exist_ok=True)
+    settings = user_settings(user_id)
+    proxies = ([None] if TRY_DIRECT else []) + PROXIES
+    if not proxies:
+        proxies = [None]
+
+    try:
+        async with job_semaphore:
+            info, source = await clipper.download_video(
+                url, job_dir,
+                proxies=proxies,
+                cookies=COOKIES_FILE if Path(COOKIES_FILE).exists() else None,
+                max_duration=MAX_VIDEO_MINUTES * 60,
+                cobalt_url=COBALT_API_URL,
+                cobalt_key=COBALT_API_KEY,
+                progress=lambda _value, _stage: None,
+            )
+            duration = float(info.get("duration") or 0) or await clipper.probe_duration(source)
+            if duration <= 0:
+                raise RuntimeError("Не удалось определить длительность видео.")
+            moments = await clipper.find_moments(
+                info, source, duration, settings["length"], CLIPS_COUNT
+            )
+            if not moments:
+                raise RuntimeError("Не удалось найти подходящие фрагменты.")
+            title = safe_name(info.get("title") or "video")
+            await status.edit_text(f"Нашёл {len(moments)} фрагментов. Готовлю клипы…")
+            for index, moment in enumerate(moments, start=1):
+                output = job_dir / f"{title}_{index}.mp4"
+                await clipper.render_clip(
+                    source, output, moment, settings["format"], MAX_FILE_MB
+                )
+                caption = (
+                    f"Клип {index}/{len(moments)}\n"
+                    f"{fmt_time(moment.start)} – {fmt_time(moment.end)}"
+                )
+                await message.answer_video(
+                    video=FSInputFile(output),
+                    caption=caption,
+                    supports_streaming=True,
+                )
+            await status.edit_text(f"Готово! Отправлено клипов: {len(moments)}.")
+    except DownloadError as exc:
+        await database.refund_request(user_id, credit)
+        await status.edit_text(str(exc))
+    except Exception as exc:
+        log.exception("Ошибка обработки видео для user_id=%s", user_id)
+        await database.refund_request(user_id, credit)
+        await status.edit_text("Не удалось обработать видео. Запрос возвращён. Попробуй другую ссылку.")
+    finally:
+        shutil.rmtree(job_dir, ignore_errors=True)
+
+
+@router.message(F.text | F.caption)
+async def on_link(message: Message, bot: Bot):
+    if not message.from_user or not allowed(message.from_user.id):
+        return
+    url = extract_url(message.text or message.caption or "")
+    if not url:
+        await message.answer("Пришли ссылку на видео, и я подготовлю клипы.")
+        return
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        await message.answer("Это некорректная ссылка. Пришли полную ссылку, начинающуюся с https://")
+        return
+    await process_video(message, url, bot)
+
+
+@router.message(F.sticker)
+async def on_sticker(message: Message):
+    if not message.from_user or not allowed(message.from_user.id):
+        return
+    await message.answer("Стикер получил. Для нарезки просто отправь ссылку на видео.")
+
+
+async def webhook_handler(request: web.Request) -> web.Response:
+    bot: Bot = request.app["bot"]
+    if WEBHOOK_SECRET:
+        received = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
+        if received != WEBHOOK_SECRET:
+            return web.Response(status=403, text="forbidden")
+    try:
+        data = await request.json()
+        update = Update.model_validate(data, context={"bot": bot})
+        await request.app["dp"].feed_update(bot, update)
+    except Exception:
+        log.exception("Ошибка обработки Telegram update")
+        return web.Response(status=500, text="update failed")
+    return web.Response(text="ok")
+
+
+async def health_handler(_request: web.Request) -> web.Response:
+    return web.json_response({"status": "ok", "service": "WerthyCap"})
+
+
+async def run_webhook(bot: Bot, dp: Dispatcher):
+    app = web.Application()
+    app["bot"] = bot
+    app["dp"] = dp
+    app.router.add_get("/", health_handler)
+    app.router.add_get("/health", health_handler)
+    app.router.add_post("/webhook", webhook_handler)
+
+    runner = web.AppRunner(app, access_log=log)
+    await runner.setup()
+    port = int(os.getenv("PORT", "10000"))
+    site = web.TCPSite(runner, "0.0.0.0", port)
+    await site.start()
+
+    webhook_target = f"{WEBHOOK_URL}/webhook"
+    await bot.set_webhook(
+        webhook_target,
+        secret_token=WEBHOOK_SECRET or None,
+        allowed_updates=dp.resolve_used_update_types(),
+        drop_pending_updates=False,
+    )
+    log.info("Webhook запущен: %s, port=%s", webhook_target, port)
+    try:
+        await asyncio.Event().wait()
+    finally:
+        await bot.delete_webhook()
+        await runner.cleanup()
+
+
+async def main():
+    if not BOT_TOKEN:
+        raise RuntimeError("Не задан BOT_TOKEN в переменных окружения Render.")
+    await database.init_db()
+    session = AiohttpSession(proxy=TG_PROXY) if TG_PROXY else AiohttpSession()
+    bot = Bot(
+        token=BOT_TOKEN,
+        session=session,
+        default=DefaultBotProperties(parse_mode=ParseMode.HTML),
+    )
+    dp = Dispatcher()
+    dp.include_router(router)
+    await bot.set_my_commands([
+        BotCommand(command="start", description="Запустить бота"),
+        BotCommand(command="help", description="Помощь"),
+        BotCommand(command="balance", description="Баланс запросов"),
+        BotCommand(command="buy", description="Купить вечный безлимит"),
+        BotCommand(command="ref", description="Пригласить друга"),
+        BotCommand(command="settings", description="Настройки клипов"),
+    ])
+    log.info("Бот авторизован: @%s", (await bot.get_me()).username)
+    try:
+        if WEBHOOK_URL:
+            await run_webhook(bot, dp)
+        else:
+            log.warning("WEBHOOK_URL не задан — запускаю polling.")
+            await dp.start_polling(bot)
+    finally:
+        await bot.session.close()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
