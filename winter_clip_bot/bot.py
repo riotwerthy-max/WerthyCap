@@ -357,71 +357,236 @@ async def cb_home(query: CallbackQuery):
     await query.answer()
 
 
+class WinterProgress:
+    """Живой зимний прогресс: проценты загрузки и меняющиеся подсказки."""
+
+    TIPS = {
+        "download": [
+            "🛷 Санки везут видео с сервера…",
+            "❄️ Расчищаю сугробы и загружаю кадры…",
+            "🎁 Проверяю, чтобы ни один важный момент не потерялся…",
+            "☃️ Уже почти поймал видео за хвост…",
+        ],
+        "analyze": [
+            "🕵️ Ищу самые интересные моменты…",
+            "🔊 Проверяю всплески звука и эмоций…",
+            "✨ Отбираю фрагменты, которые хочется пересматривать…",
+        ],
+        "render": [
+            "🎬 Собираю вертикальные клипы…",
+            "🎄 Навожу праздничную резкость и форматирую кадр…",
+            "🎁 Упаковываю готовые ролики…",
+        ],
+        "upload": [
+            "📦 Отправляю подарки в Telegram…",
+            "🦌 Курьер уже несёт твои клипы…",
+        ],
+    }
+
+    def __init__(self, message: Message):
+        self.message = message
+        self.loop = asyncio.get_running_loop()
+        self.stage = "download"
+        self.percent = 0.0
+        self.detail = "Подключаюсь к источнику видео…"
+        self.tip_index = 0
+        self.last_text = ""
+        self.last_edit = 0.0
+        self.task = None
+
+    @staticmethod
+    def bar(value: float) -> str:
+        value = max(0.0, min(1.0, value))
+        filled = int(value * 10)
+        return "🟦" * filled + "⬜" * (10 - filled) + f"  {int(value * 100)}%"
+
+    def render(self) -> str:
+        tips = self.TIPS.get(self.stage, self.TIPS["download"])
+        tip = tips[self.tip_index % len(tips)]
+        if self.stage == "download":
+            progress = self.bar(self.percent)
+        elif self.stage == "analyze":
+            progress = self.bar(1.0)
+        elif self.stage == "render":
+            progress = self.bar(self.percent)
+        else:
+            progress = self.bar(self.percent)
+        return (
+            "❄️☃️ <b>WINTER CLIP BOT</b> ☃️❄️\n\n"
+            f"{tip}\n\n{progress}\n"
+            f"<i>{html.escape(self.detail)}</i>\n\n"
+            "✨ Пока я работаю, можешь придумать подпись для будущего ролика!"
+        )
+
+    def set(self, stage: str, detail: str = "", percent: float | None = None):
+        self.stage = stage
+        self.detail = detail
+        if percent is not None:
+            self.percent = max(0.0, min(1.0, percent))
+
+    def download_callback(self, value: float, stage: str):
+        # yt-dlp вызывает callback из рабочего потока.
+        self.loop.call_soon_threadsafe(self._set_from_thread, value, stage)
+
+    def _set_from_thread(self, value: float, stage: str):
+        self.stage = stage
+        self.percent = max(0.0, min(1.0, value))
+        self.detail = "Загружаю файл. Процент обновляется по данным загрузчика."
+
+    async def start(self):
+        self.task = asyncio.create_task(self._animate())
+
+    async def _animate(self):
+        while True:
+            text = self.render()
+            now = asyncio.get_running_loop().time()
+            if text != self.last_text and now - self.last_edit >= 1.8:
+                try:
+                    await self.message.edit_text(text)
+                    self.last_text = text
+                    self.last_edit = now
+                except Exception as exc:
+                    # Telegram может ответить «message is not modified» — это не сбой задачи.
+                    if "message is not modified" not in str(exc).lower():
+                        log.debug("Не удалось обновить прогресс: %s", exc)
+            self.tip_index += 1
+            await asyncio.sleep(2.2)
+
+    async def stop(self, final_text: str):
+        if self.task:
+            self.task.cancel()
+            try:
+                await self.task
+            except asyncio.CancelledError:
+                pass
+            self.task = None
+        try:
+            await self.message.edit_text(final_text)
+        except Exception:
+            log.exception("Не удалось отправить финальный статус")
+
+
 async def process_video(message: Message, url: str, bot: Bot):
     user_id = message.from_user.id
     credit = await database.consume_request(user_id)
     if not credit:
         await message.answer(
-            "Бесплатный запрос на сегодня уже использован.\n"
-            "Пригласи друга командой /ref или купи вечный безлимит командой /buy.",
+            "🥶 Бесплатный запрос на сегодня уже использован.\n"
+            "🦌 Пригласи друга через /ref или купи вечный безлимит через /buy.",
             reply_markup=main_keyboard(),
         )
         return
 
-    status = await message.answer("❄️ Скачиваю видео на санях и ищу лучшие моменты…")
+    status = await message.answer(
+        "❄️☃️ <b>WINTER CLIP BOT</b> ☃️❄️\n\n"
+        "🛷 Запрягаю санки и готовлюсь скачать видео…\n\n"
+        "⬜⬜⬜⬜⬜⬜⬜⬜⬜⬜  0%\n"
+        "<i>Сейчас начнётся магия!</i>"
+    )
+    progress = WinterProgress(status)
+    await progress.start()
+
     job_dir = WORK / f"{user_id}_{uuid.uuid4().hex[:10]}"
     job_dir.mkdir(parents=True, exist_ok=True)
     settings = user_settings(user_id)
     proxies = ([None] if TRY_DIRECT else []) + PROXIES
     if not proxies:
         proxies = [None]
+    cookies_path = Path(COOKIES_FILE)
+    if not cookies_path.is_absolute():
+        cookies_path = BASE / cookies_path
+    cookies = str(cookies_path) if cookies_path.is_file() else None
 
     try:
         async with job_semaphore:
+            progress.set("download", "Подключаюсь к сайту и получаю видео…", 0.0)
             info, source = await clipper.download_video(
-                url, job_dir,
+                url,
+                job_dir,
                 proxies=proxies,
-                cookies=COOKIES_FILE if Path(COOKIES_FILE).exists() else None,
+                cookies=cookies,
                 max_duration=MAX_VIDEO_MINUTES * 60,
                 cobalt_url=COBALT_API_URL,
                 cobalt_key=COBALT_API_KEY,
-                progress=lambda _value, _stage: None,
+                progress=progress.download_callback,
             )
+
             duration = float(info.get("duration") or 0) or await clipper.probe_duration(source)
             if duration <= 0:
-                raise RuntimeError("Не удалось определить длительность видео.")
+                raise RuntimeError("Скачивание завершилось, но не удалось определить длительность файла.")
+
+            progress.set("analyze", "Видео скачано! Теперь ищу самые яркие моменты.", 1.0)
             moments = await clipper.find_moments(
                 info, source, duration, settings["length"], CLIPS_COUNT
             )
             if not moments:
-                raise RuntimeError("Не удалось найти подходящие фрагменты.")
+                raise RuntimeError("Видео скачано, но подходящие фрагменты не найдены.")
+
             title = safe_name(info.get("title") or "video")
-            await status.edit_text(f"🎅 Нашёл {len(moments)} фрагментов. Упаковываю клипы в подарки…")
+            files = []
             for index, moment in enumerate(moments, start=1):
+                progress.set(
+                    "render",
+                    f"✂️ Создаю клип {index} из {len(moments)}. Не закрывай чат!",
+                    (index - 1) / len(moments),
+                )
                 output = job_dir / f"{title}_{index}.mp4"
                 await clipper.render_clip(
                     source, output, moment, settings["format"], MAX_FILE_MB
                 )
-                caption = (
-                    f"❄️ Клип {index}/{len(moments)}\n"
-                    f"{fmt_time(moment.start)} – {fmt_time(moment.end)}"
+                files.append((output, moment))
+                progress.set(
+                    "render",
+                    f"✅ Клип {index} из {len(moments)} готов. Следующий уже в работе!",
+                    index / len(moments),
                 )
+
+            progress.set("upload", "Все клипы готовы — отправляю их тебе подарками!", 0.0)
+            for index, (output, moment) in enumerate(files, start=1):
                 await message.answer_video(
                     video=FSInputFile(output),
-                    caption=caption,
+                    caption=(
+                        f"🎁 <b>Зимний клип {index}/{len(files)}</b>\n"
+                        f"⏱ {fmt_time(moment.start)} – {fmt_time(moment.end)}\n"
+                        "❄️ Готов к TikTok / Shorts / Reels!"
+                    ),
                     supports_streaming=True,
+                    request_timeout=900,
                 )
-            await status.edit_text(f"🎁 Готово! Отправлено клипов: {len(moments)}. С наступающим!")
+                progress.set(
+                    "upload",
+                    f"📨 Отправлено {index} из {len(files)} клипов.",
+                    index / len(files),
+                )
+
+            await progress.stop(
+                f"🎉 <b>Готово! Все {len(files)} клипов отправлены!</b>\n\n"
+                "☃️ Сохраняй, публикуй и собирай просмотры!\n"
+                "🎄 Хорошего настроения и залётов в рекомендации!"
+            )
             await send_winter_sticker(bot, message.chat.id, "happy")
+
     except DownloadError as exc:
+        log.warning("Скачивание не удалось для user_id=%s: %s", user_id, exc)
         await database.refund_request(user_id, credit)
-        await status.edit_text(str(exc))
+        await progress.stop(
+            "🥶 <b>Не удалось скачать видео</b>\n\n"
+            f"{html.escape(str(exc)[:700])}\n\n"
+            "🎁 Запрос возвращён на баланс. Попробуй другую ссылку."
+        )
+        await send_winter_sticker(bot, message.chat.id, "sad")
     except Exception as exc:
         log.exception("Ошибка обработки видео для user_id=%s", user_id)
         await database.refund_request(user_id, credit)
-        await status.edit_text("🥶 Видео не удалось обработать. Запрос возвращён — попробуй другую ссылку.")
+        await progress.stop(
+            "🌨 <b>На зимней фабрике случилась ошибка</b>\n\n"
+            f"<code>{html.escape(str(exc)[:500])}</code>\n\n"
+            "🎁 Запрос возвращён. Попробуй ещё раз."
+        )
         await send_winter_sticker(bot, message.chat.id, "sad")
     finally:
+        if progress.task:
+            progress.task.cancel()
         shutil.rmtree(job_dir, ignore_errors=True)
 
 
