@@ -304,26 +304,30 @@ async def audio_energy(path: Path, rate: int = 2000, *, progress: Optional[Calla
     last_report = 0.0
     buffer = bytearray()
     levels: list[float] = []
-    while True:
-        chunk = await proc.stdout.read(256 * 1024)
-        if not chunk:
-            break
-        buffer.extend(chunk)
-        processed_bytes += len(chunk)
-        whole = (len(buffer) // bytes_per_second) * bytes_per_second
-        if whole:
-            pcm = np.frombuffer(memoryview(buffer)[:whole], dtype=np.int16).reshape(-1, rate)
-            rms = np.sqrt(np.mean(pcm.astype(np.float32) ** 2, axis=1) / (32768.0 ** 2) + 1e-10)
-            levels.extend((20 * np.log10(rms + 1e-6)).tolist())
-            del pcm
-            del buffer[:whole]
-        now = asyncio.get_running_loop().time()
-        if progress and now - last_report >= 1.5:
-            ratio = min(processed_bytes / expected_bytes, 0.99) if expected_bytes else 0.0
-            progress(ratio, "analyze")
-            last_report = now
+    async def consume_audio():
+        nonlocal processed_bytes, last_report
+        while True:
+            chunk = await proc.stdout.read(256 * 1024)
+            if not chunk:
+                break
+            buffer.extend(chunk)
+            processed_bytes += len(chunk)
+            whole = (len(buffer) // bytes_per_second) * bytes_per_second
+            if whole:
+                pcm = np.frombuffer(memoryview(buffer)[:whole], dtype=np.int16).reshape(-1, rate)
+                rms = np.sqrt(np.mean(pcm.astype(np.float32) ** 2, axis=1) / (32768.0 ** 2) + 1e-10)
+                levels.extend((20 * np.log10(rms + 1e-6)).tolist())
+                del pcm
+                del buffer[:whole]
+            now = asyncio.get_running_loop().time()
+            if progress and now - last_report >= 1.5:
+                ratio = min(processed_bytes / expected_bytes, 0.99) if expected_bytes else 0.0
+                progress(ratio, "analyze")
+                last_report = now
+
     try:
-        await asyncio.wait_for(proc.wait(), timeout=600)
+        await asyncio.wait_for(consume_audio(), timeout=600)
+        await proc.wait()
     except asyncio.TimeoutError:
         proc.kill()
         await proc.wait()
