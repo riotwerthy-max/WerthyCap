@@ -150,7 +150,15 @@ def explain_error(text: str) -> str:
                              "getaddrinfo", "errno", "reset by peer", "403", "ssl")):
         return ("Не достучался до сайта 🌨 — похоже, YouTube заблокирован/замедлен. "
                 "Включи PROXY в .env (WARP / свой VPN-клиент) или запусти бота на зарубежном сервере.")
-    return "Не получилось скачать видео 🥶 Попробуй ещё раз или другую ссылку."
+    if "429" in t or "too many requests" in t or "rate limit" in t:
+        return "Сайт временно ограничил скачивание (HTTP 429). Подожди немного или настрой PROXY в Render."
+    if "javascript" in t and ("runtime" in t or "challenge" in t or "deno" in t):
+        return "YouTube требует JavaScript-проверку. Проверь обновление yt-dlp и наличие Deno в Render."
+    if "requested format is not available" in t:
+        return "Сайт не отдал подходящий формат видео. Попробуй другую ссылку или качество исходника."
+    detail = re.sub(r"https?://\\S+", "[ссылка]", text).replace("\\n", " ").strip()
+    detail = detail[:350] or "Сайт не сообщил подробности."
+    return "Не получилось скачать видео 🥶\nПодробности: " + detail
 
 
 async def download_video(url: str, workdir: Path, *, proxies: list[Optional[str]], cookies: Optional[str],
