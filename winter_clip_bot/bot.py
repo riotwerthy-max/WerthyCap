@@ -604,6 +604,8 @@ async def process_video(message: Message, url: str, bot: Bot):
     if not cookies_path.is_absolute():
         cookies_path = BASE / cookies_path
     cookies = str(cookies_path) if cookies_path.is_file() else None
+    log.info("Диагностика загрузки: cookies_file_found=%s, cobalt_configured=%s, deno=%s",
+             bool(cookies), bool(COBALT_API_URL), shutil.which("deno") is not None)
 
     try:
         async with job_semaphore:
