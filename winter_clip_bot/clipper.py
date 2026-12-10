@@ -1,0 +1,413 @@
+"""
+❄️ Winter Clip Bot — движок нарезки.
+
+Скачивает видео (YouTube / Rutube / VK Video / Dzen и ещё 1000+ сайтов через yt-dlp),
+находит самые интересные моменты и режет их на клипы для TikTok / YouTube Shorts / Reels.
+
+Как выбираются моменты:
+ 1. YouTube «Самые популярные фрагменты» (Most replayed / heatmap) — места,
+    которые люди пересматривают чаще всего.
+ 2. Если heatmap нет (новое видео, Rutube, VK и т.д.) — анализ звука:
+    ищем самые громкие/«взрывные» куски (крики, смех, музыка, экшен).
+"""
+from __future__ import annotations
+
+import asyncio
+import glob
+import logging
+import os
+import re
+import shutil
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable, Optional
+
+import numpy as np
+
+log = logging.getLogger("clipper")
+
+FFMPEG = os.getenv("FFMPEG_BIN", "ffmpeg")
+
+# Размеры выходного видео для разных режимов
+FORMATS = {
+    # 9:16, вся картинка 16:9 по центру + размытый фон сверху/снизу (ничего не обрезается)
+    "blur": (1080, 1920),
+    # 9:16 на весь экран, центр кадра обрезается по бокам
+    "crop": (1080, 1920),
+    # классический горизонтальный 16:9
+    "wide": (1920, 1080),
+}
+
+
+@dataclass
+class Moment:
+    start: float
+    end: float
+    score: float      # 0..1
+    source: str       # "heatmap" | "audio" | "even"
+
+    @property
+    def duration(self) -> float:
+        return self.end - self.start
+
+
+class DownloadError(Exception):
+    """Понятная пользователю ошибка скачивания."""
+
+
+# ----------------------------------------------------------------------------
+# Скачивание
+# ----------------------------------------------------------------------------
+
+# Наборы клиентов YouTube, которые yt-dlp пробует по очереди, если первый не сработал.
+# None = настройки yt-dlp по умолчанию (самые актуальные).
+PLAYER_CLIENT_SETS = [None, ["tv_simply", "tv"], ["web_safari", "mweb"], ["android_vr", "web_embedded"]]
+
+
+def _ffmpeg_location() -> Optional[str]:
+    if os.path.sep in FFMPEG or (os.path.altsep and os.path.altsep in FFMPEG):
+        return FFMPEG
+    found = shutil.which(FFMPEG)
+    return found
+
+
+def _ytdlp_once(url: str, workdir: Path, proxy: Optional[str], clients, cookies: Optional[str],
+                max_duration: int, progress: Callable[[float, str], None]) -> tuple[dict, Path]:
+    import yt_dlp  # импорт здесь, чтобы модуль работал и без yt-dlp при тестах
+
+    def hook(d):
+        if d.get("status") == "downloading":
+            total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
+            done = d.get("downloaded_bytes") or 0
+            if total:
+                progress(min(done / total, 1.0), "download")
+
+    opts = {
+        "format": "bv*+ba/b",
+        "format_sort": ["res:1080", "vcodec:h264", "acodec:aac"],
+        "merge_output_format": "mp4",
+        "outtmpl": str(workdir / "source.%(ext)s"),
+        "noplaylist": True,
+        "playlist_items": "1",
+        "quiet": True,
+        "no_warnings": True,
+        "noprogress": True,
+        "retries": 5,
+        "fragment_retries": 10,
+        "extractor_retries": 3,
+        "concurrent_fragment_downloads": 4,
+        "socket_timeout": 30,
+        "geo_bypass": True,
+        "progress_hooks": [hook],
+    }
+    loc = _ffmpeg_location()
+    if loc:
+        opts["ffmpeg_location"] = loc
+    if proxy:
+        opts["proxy"] = proxy
+    if cookies and os.path.exists(cookies):
+        opts["cookiefile"] = cookies
+    if clients:
+        opts["extractor_args"] = {"youtube": {"player_client": clients}}
+
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        info = ydl.extract_info(url, download=False)
+        if info.get("_type") == "playlist":
+            entries = [e for e in (info.get("entries") or []) if e]
+            if not entries:
+                raise DownloadError("Это пустой плейлист — пришли ссылку на конкретное видео.")
+            info = entries[0]
+        if info.get("is_live") or info.get("live_status") in ("is_live", "is_upcoming"):
+            raise DownloadError("Это прямой эфир 🔴 — дождись, когда он закончится и станет обычным видео.")
+        dur = info.get("duration") or 0
+        if max_duration and dur and dur > max_duration:
+            raise DownloadError(f"Видео слишком длинное ({fmt_time(dur)}). Лимит: {fmt_time(max_duration)}.")
+        progress(0.0, "download")
+        info = ydl.process_ie_result(info, download=True)
+
+    files = [Path(p) for p in glob.glob(str(workdir / "source.*"))
+             if not p.endswith((".part", ".ytdl", ".json"))]
+    if not files:
+        raise DownloadError("Файл не скачался 🥶")
+    files.sort(key=lambda p: p.stat().st_size, reverse=True)
+    return info, files[0]
+
+
+def explain_error(text: str) -> str:
+    t = text.lower()
+    if "sign in to confirm" in t or "not a bot" in t:
+        return ("YouTube решил, что бот — это робот 🤖. Нужен прокси (PROXY в .env) "
+                "и/или файл cookies.txt (COOKIES_FILE). Инструкция в README.")
+    if "private video" in t:
+        return "Это приватное видео 🔒 — его нельзя скачать."
+    if "age" in t and ("confirm" in t or "restricted" in t):
+        return "Видео 18+ — нужен cookies.txt от аккаунта, где подтверждён возраст."
+    if "video unavailable" in t or "not available" in t:
+        return "Видео недоступно (удалено или заблокировано в регионе). Попробуй с PROXY из другой страны."
+    if "unsupported url" in t:
+        return "Этот сайт не поддерживается 😔 Пришли ссылку на YouTube, Rutube, VK Video и т.п."
+    if any(k in t for k in ("timed out", "timeout", "connection", "network is unreachable",
+                             "getaddrinfo", "errno", "reset by peer", "403", "ssl")):
+        return ("Не достучался до сайта 🌨 — похоже, YouTube заблокирован/замедлен. "
+                "Включи PROXY в .env (WARP / свой VPN-клиент) или запусти бота на зарубежном сервере.")
+    return "Не получилось скачать видео 🥶 Попробуй ещё раз или другую ссылку."
+
+
+async def download_video(url: str, workdir: Path, *, proxies: list[Optional[str]], cookies: Optional[str],
+                         max_duration: int, cobalt_url: Optional[str], cobalt_key: Optional[str],
+                         progress: Callable[[float, str], None]) -> tuple[dict, Path]:
+    """Пробует все способы по очереди: прокси × наборы клиентов YouTube, затем cobalt."""
+    is_youtube = bool(re.search(r"(youtube\.com|youtu\.be)", url))
+    client_sets = PLAYER_CLIENT_SETS if is_youtube else [None]
+    last_err = ""
+    for proxy in proxies:
+        for clients in client_sets:
+            for f in glob.glob(str(workdir / "source.*")):
+                try:
+                    os.remove(f)
+                except OSError:
+                    pass
+            try:
+                log.info("yt-dlp: proxy=%s clients=%s", bool(proxy), clients)
+                return await asyncio.to_thread(_ytdlp_once, url, workdir, proxy, clients, cookies,
+                                               max_duration, progress)
+            except DownloadError:
+                raise
+            except Exception as e:  # noqa: BLE001
+                last_err = str(e)
+                log.warning("yt-dlp попытка не удалась: %s", last_err[:300])
+                low = last_err.lower()
+                if any(k in low for k in ("private video", "unsupported url", "has been removed",
+                                          "account associated with this video has been terminated")):
+                    raise DownloadError(explain_error(last_err))
+
+    if cobalt_url:
+        try:
+            log.info("Пробую cobalt: %s", cobalt_url)
+            path = await cobalt_download(url, workdir, cobalt_url, cobalt_key, progress)
+            return {"title": "video", "webpage_url": url}, path
+        except Exception as e:  # noqa: BLE001
+            log.warning("cobalt не помог: %s", e)
+            last_err = last_err or str(e)
+
+    raise DownloadError(explain_error(last_err))
+
+
+async def cobalt_download(url: str, workdir: Path, api: str, key: Optional[str],
+                          progress: Callable[[float, str], None]) -> Path:
+    """Запасной путь: свой инстанс cobalt (github.com/imputnet/cobalt)."""
+    import aiohttp
+
+    headers = {"Accept": "application/json", "Content-Type": "application/json"}
+    if key:
+        headers["Authorization"] = f"Api-Key {key}"
+    payload = {"url": url, "videoQuality": "1080", "downloadMode": "auto", "youtubeVideoCodec": "h264"}
+    timeout = aiohttp.ClientTimeout(total=None, sock_read=120)
+    async with aiohttp.ClientSession(timeout=timeout) as s:
+        async with s.post(api.rstrip("/") + "/", json=payload, headers=headers) as r:
+            data = await r.json(content_type=None)
+        if data.get("status") not in ("tunnel", "redirect"):
+            raise RuntimeError(f"cobalt: {data}")
+        out = workdir / "source.mp4"
+        async with s.get(data["url"]) as r:
+            r.raise_for_status()
+            total = int(r.headers.get("Content-Length") or 0)
+            done = 0
+            with open(out, "wb") as f:
+                async for chunk in r.content.iter_chunked(1 << 20):
+                    f.write(chunk)
+                    done += len(chunk)
+                    if total:
+                        progress(done / total, "download")
+    return out
+
+
+# ----------------------------------------------------------------------------
+# Поиск моментов
+# ----------------------------------------------------------------------------
+
+def _overlaps(s: float, e: float, chosen: list[Moment], gap: float = 2.0) -> bool:
+    return any(s < c.end + gap and e > c.start - gap for c in chosen)
+
+
+def _place(center: float, length: float, duration: float, lead: float = 0.35) -> tuple[float, float]:
+    """Клип начинается чуть раньше пика, чтобы момент «разгонялся»."""
+    start = max(0.0, center - length * lead)
+    end = min(duration, start + length)
+    start = max(0.0, end - length)
+    return start, end
+
+
+def moments_from_heatmap(heatmap: list[dict], duration: float, length: float, count: int,
+                         chosen: list[Moment]) -> list[Moment]:
+    if not heatmap or duration <= 0:
+        return []
+    starts = np.array([float(h.get("start_time", 0)) for h in heatmap])
+    ends = np.array([float(h.get("end_time", 0)) for h in heatmap])
+    vals = np.array([float(h.get("value", 0)) for h in heatmap])
+    if len(vals) < 3 or vals.max() <= 0:
+        return []
+    # лёгкое сглаживание, чтобы ловить «горки», а не одиночные шумные точки
+    kernel = np.array([0.25, 0.5, 0.25])
+    smooth = np.convolve(vals, kernel, mode="same")
+    # первые секунды часто «популярны» просто потому что видео начинают смотреть — штрафуем
+    centers = (starts + ends) / 2
+    smooth = np.where(centers < min(20.0, duration * 0.03), smooth * 0.6, smooth)
+    smooth = smooth / (smooth.max() or 1)
+
+    out: list[Moment] = []
+    for idx in np.argsort(-smooth):
+        if len(chosen) + len(out) >= count or smooth[idx] < 0.35:
+            break  # слабые места heatmap не берём — их добьёт анализ звука
+        s, e = _place(centers[idx], length, duration)
+        if _overlaps(s, e, chosen + out):
+            continue
+        out.append(Moment(s, e, float(smooth[idx]), "heatmap"))
+    return out
+
+
+async def audio_energy(path: Path, rate: int = 4000) -> np.ndarray:
+    """Громкость (dB) по секундам."""
+    proc = await asyncio.create_subprocess_exec(
+        FFMPEG, "-nostdin", "-v", "error", "-i", str(path), "-vn", "-ac", "1", "-ar", str(rate), "-f", "s16le", "pipe:1",
+        stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+    raw, _ = await proc.communicate()
+    if not raw:
+        return np.array([])
+    pcm = np.frombuffer(raw[: len(raw) // 2 * 2], dtype=np.int16).astype(np.float32) / 32768.0
+    n = len(pcm) // rate
+    if n == 0:
+        return np.array([])
+    sec = pcm[: n * rate].reshape(n, rate)
+    rms = np.sqrt(np.mean(sec ** 2, axis=1) + 1e-10)
+    return 20 * np.log10(rms + 1e-6)
+
+
+def moments_from_audio(db: np.ndarray, duration: float, length: float, count: int,
+                       chosen: list[Moment]) -> list[Moment]:
+    if db.size < 3:
+        return []
+    L = int(max(3, min(round(length), db.size)))
+    z = (db - np.median(db)) / (np.std(db) + 1e-6)
+    # «взрывность»: насколько громкость выросла относительно предыдущих секунд
+    prev = np.convolve(db, np.ones(5) / 5, mode="same")
+    burst = np.clip(db - np.roll(prev, 3), 0, None)
+    burst = burst / (burst.max() or 1)
+    per_sec = z + 1.5 * burst
+    win = np.lib.stride_tricks.sliding_window_view(per_sec, L)
+    score = win.mean(axis=1) + 0.4 * win.max(axis=1)
+    # не берём самое начало/конец (интро и концовки «подписывайтесь»)
+    edge = int(min(30, duration * 0.04))
+    if score.size > 2 * edge + count:
+        score[:edge] -= 10
+        score[-edge:] -= 10
+    norm = (score - score.min()) / ((score.max() - score.min()) or 1)
+
+    out: list[Moment] = []
+    for idx in np.argsort(-score):
+        if len(chosen) + len(out) >= count:
+            break
+        s = float(idx)
+        e = min(duration, s + length)
+        s = max(0.0, e - length)
+        if _overlaps(s, e, chosen + out):
+            continue
+        out.append(Moment(s, e, float(norm[idx]), "audio"))
+    return out
+
+
+def moments_even(duration: float, length: float, count: int, chosen: list[Moment]) -> list[Moment]:
+    out: list[Moment] = []
+    for k in range(count * 3):
+        if len(chosen) + len(out) >= count:
+            break
+        center = duration * (k % count + 0.5) / count + (k // count) * length
+        s, e = _place(center % max(duration, 1), length, duration, lead=0.5)
+        if not _overlaps(s, e, chosen + out, gap=0):
+            out.append(Moment(s, e, 0.3, "even"))
+    return out
+
+
+async def find_moments(info: dict, path: Path, duration: float, length: float, count: int) -> list[Moment]:
+    length = float(min(length, max(5.0, duration / max(count, 1))))
+    chosen: list[Moment] = []
+    chosen += moments_from_heatmap(info.get("heatmap") or [], duration, length, count, chosen)
+    if len(chosen) < count:
+        db = await audio_energy(path)
+        chosen += moments_from_audio(db, duration, length, count, chosen)
+    if len(chosen) < count:
+        chosen += moments_even(duration, length, count, chosen)
+    chosen.sort(key=lambda m: -m.score)
+    return chosen[:count]
+
+
+async def probe_duration(path: Path) -> float:
+    proc = await asyncio.create_subprocess_exec(
+        FFMPEG, "-nostdin", "-hide_banner", "-i", str(path), stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+    _, err = await proc.communicate()
+    m = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", err.decode("utf-8", "ignore"))
+    if not m:
+        return 0.0
+    h, mi, s = m.groups()
+    return int(h) * 3600 + int(mi) * 60 + float(s)
+
+
+# ----------------------------------------------------------------------------
+# Рендер клипа
+# ----------------------------------------------------------------------------
+
+def _filter(mode: str) -> str:
+    w, h = FORMATS[mode]
+    if mode == "blur":
+        return (
+            "[0:v]split=2[bg][fg];"
+            "[bg]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,"
+            "boxblur=12:2,eq=brightness=-0.06,scale=1080:1920[bgb];"
+            "[fg]scale=1080:1920:force_original_aspect_ratio=decrease[fgs];"
+            "[bgb][fgs]overlay=(W-w)/2:(H-h)/2,setsar=1,format=yuv420p[v]"
+        )
+    if mode == "crop":
+        return (f"[0:v]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},"
+                "setsar=1,format=yuv420p[v]")
+    return (f"[0:v]scale={w}:{h}:force_original_aspect_ratio=decrease,"
+            f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p[v]")
+
+
+async def _run_ffmpeg(args: list[str]) -> None:
+    proc = await asyncio.create_subprocess_exec(
+        FFMPEG, "-nostdin", *args, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
+    _, err = await proc.communicate()
+    if proc.returncode != 0:
+        raise RuntimeError("ffmpeg: " + err.decode("utf-8", "ignore")[-800:])
+
+
+async def render_clip(src: Path, out: Path, m: Moment, mode: str, max_mb: float) -> Path:
+    dur = m.duration
+    # битрейт под лимит Telegram (с запасом), но не больше 8 Мбит/с
+    budget_kbps = int(min(8000, max(800, (max_mb * 0.92 * 8 * 1024) / dur - 160)))
+    base = ["-y", "-hide_banner", "-ss", f"{m.start:.3f}", "-t", f"{dur:.3f}", "-i", str(src),
+            "-filter_complex", _filter(mode), "-map", "[v]", "-map", "0:a:0?",
+            "-c:v", "libx264", "-preset", "veryfast", "-profile:v", "high", "-r", "30",
+            "-c:a", "aac", "-b:a", "160k", "-ac", "2", "-ar", "44100", "-movflags", "+faststart"]
+    await _run_ffmpeg(base[:-2] + ["-crf", "21", "-maxrate", f"{budget_kbps}k",
+                                   "-bufsize", f"{budget_kbps * 2}k", "-movflags", "+faststart", str(out)])
+    size_mb = out.stat().st_size / 1024 / 1024
+    if size_mb > max_mb:  # подстраховка: пережимаем жёстче
+        kbps = int(budget_kbps * max_mb / size_mb * 0.85)
+        await _run_ffmpeg(base[:-2] + ["-b:v", f"{kbps}k", "-maxrate", f"{kbps}k",
+                                       "-bufsize", f"{kbps}k", "-movflags", "+faststart", str(out)])
+    return out
+
+
+# ----------------------------------------------------------------------------
+def fmt_time(sec: float) -> str:
+    sec = int(round(sec))
+    h, r = divmod(sec, 3600)
+    m, s = divmod(r, 60)
+    return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
+
+
+def safe_name(title: str, limit: int = 40) -> str:
+    t = re.sub(r"[^\w\- ]+", "", title or "clip", flags=re.UNICODE).strip()
+    t = re.sub(r"\s+", "_", t)[:limit].strip("_")
+    return t or "clip"
