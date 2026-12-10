@@ -200,8 +200,11 @@ async def download_video(url: str, workdir: Path, *, proxies: list[Optional[str]
                 last_err = str(e)
                 log.warning("yt-dlp попытка не удалась: %s", last_err[:300])
                 low = last_err.lower()
-                if any(k in low for k in ("private video", "unsupported url", "has been removed",
-                                          "account associated with this video has been terminated")):
+                # YouTube's anti-bot challenge is account/IP-level; cycling
+                # through every proxy/client repeats the same failure and wastes time.
+                if ("sign in to confirm" in low or "not a bot" in low
+                        or any(k in low for k in ("private video", "unsupported url", "has been removed",
+                                                  "account associated with this video has been terminated"))):
                     raise DownloadError(explain_error(last_err))
 
     if cobalt_url:
