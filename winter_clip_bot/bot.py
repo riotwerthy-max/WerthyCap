@@ -509,11 +509,12 @@ class WinterProgress:
         }
         if self.stage in ("connect", "prepare", "upload"):
             progress = "🔄 Выполняется этап…"
-        elif self.stage == "download" and self.percent <= 0:
+        elif self.stage in ("download", "render") and self.percent <= 0:
             pos = self.tip_index % 10
             cells = ["⬜"] * 10
             cells[pos] = "🟦"
-            progress = "".join(cells) + "  СКАЧИВАЮ ВИДЕО…"
+            label = "СКАЧИВАЮ ВИДЕО…" if self.stage == "download" else "СОЗДАЮ КЛИП…"
+            progress = "".join(cells) + f"  {label}"
         else:
             progress = self.bar(self.percent)
         return (
@@ -623,9 +624,19 @@ async def process_video(message: Message, url: str, bot: Bot):
                 raise RuntimeError("Скачивание завершилось, но не удалось определить длительность файла.")
 
             progress.set("analyze", "Видео скачано! Теперь ищу самые яркие моменты.", 0.0)
+            # Анализ выполняется в основном asyncio-потоке, поэтому обновляем
+            # прогресс синхронно: call_soon_threadsafe здесь оставил бы
+            # отложенные события и мог перезаписать следующий этап на 100%.
+            def analysis_progress(value: float, stage: str):
+                progress.set(
+                    stage,
+                    "Анализирую аудиодорожку и выбираю лучшие моменты.",
+                    value,
+                )
+
             moments = await clipper.find_moments(
                 info, source, duration, settings["length"], CLIPS_COUNT,
-                progress=progress.download_callback,
+                progress=analysis_progress,
             )
             if not moments:
                 raise RuntimeError("Видео скачано, но подходящие фрагменты не найдены.")
