@@ -149,11 +149,11 @@ def _ytdlp_once(url: str, workdir: Path, proxy: Optional[str], clients, cookies:
 def explain_error(text: str) -> str:
     t = text.lower()
     if "sign in to confirm" in t or "not a bot" in t:
-        return ("YouTube решил, что бот — это робот 🤖. Нужен прокси (PROXY в .env) "
-                "и/или файл cookies.txt (COOKIES_FILE). Инструкция в README.")
+        return ("YouTube отклонил запрос с серверного подключения. Это ограничение YouTube, "
+                "и прокси не гарантирует доступ. Попробуй общедоступное видео с другой платформой.")
     if "private video" in t:
         return "Это приватное видео 🔒 — его нельзя скачать."
-    if re.search(r"\\bage\\b", t) and ("confirm" in t or "restricted" in t):
+    if re.search(r"\bage\b", t) and ("confirm" in t or "restricted" in t):
         return "YouTube требует подтверждения возраста. Бот не может пройти эту проверку за пользователя. Выбери общедоступное видео или ссылку с другой платформы."
     if "video unavailable" in t or "not available" in t:
         return "Видео недоступно (удалено или заблокировано в регионе). Попробуй с PROXY из другой страны."
@@ -178,7 +178,7 @@ async def download_video(url: str, workdir: Path, *, proxies: list[Optional[str]
                          max_duration: int, cobalt_url: Optional[str], cobalt_key: Optional[str],
                          progress: Callable[[float, str], None]) -> tuple[dict, Path]:
     """Пробует yt-dlp; при YouTube anti-bot challenge переходит к Cobalt, если он настроен."""
-    is_youtube = bool(re.search(r"(youtube\\.com|youtu\\.be)", url, re.IGNORECASE))
+    is_youtube = bool(re.search(r"(youtube\.com|youtu\.be)", url, re.IGNORECASE))
     client_sets = PLAYER_CLIENT_SETS if is_youtube else [None]
     last_err = ""
     anti_bot_block = False
