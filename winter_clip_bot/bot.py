@@ -453,7 +453,7 @@ async def cb_fortune(query: CallbackQuery):
     if won:
         await database.add_bonus_requests(query.from_user.id, 1)
     message = "🎉 <b>ДЖЕКПОТ!</b> Начислена дополнительная нарезка." if won else "Не совпало. Три одинаковых символа дают бонусную нарезку!"
-    await query.message.answer("🎡 <b>КОЛЕСО ФОРТУНЫ</b>\\n\\n" + "　".join(result) + "\\n\\n" + message + "\\nШанс выигрыша — 1%.", reply_markup=main_keyboard())
+    await query.message.answer("🎡 <b>КОЛЕСО ФОРТУНЫ</b>\\n\\n" + "　".join(result) + "\\n\\n" + message + "\\nШанс выигрыша — около 0,5%.", reply_markup=main_keyboard())
     await query.answer("Джекпот!" if won else "Попробуй ещё раз")
 
 
@@ -859,7 +859,7 @@ async def process_video(message: Message, url: str, bot: Bot):
         shutil.rmtree(job_dir, ignore_errors=True)
 
 
-@router.message(F.text | F.caption)
+@router.message(F.text)
 async def on_link(message: Message, bot: Bot):
     if not message.from_user or not allowed(message.from_user.id):
         return
