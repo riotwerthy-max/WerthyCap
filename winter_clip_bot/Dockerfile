@@ -13,11 +13,11 @@ WORKDIR /app
 
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt \
-    && pip install --no-cache-dir --upgrade "yt-dlp[default]" "requests[socks]" \
+    && pip install --no-cache-dir --upgrade "yt-dlp[default]" \
     && deno --version \
     && ffmpeg -version | head -n 1 \
-    && python -c "import aiogram, aiohttp, aiosqlite, numpy, yt_dlp, requests, socks; print('yt-dlp version:', yt_dlp.version.__version__)"
+    && python -c "import aiogram, aiohttp, aiosqlite, numpy, yt_dlp; print('yt-dlp version:', yt_dlp.version.__version__)"
 
-COPY bot.py clipper.py database.py proxy_check.py ./
+COPY bot.py clipper.py database.py ./
 
 CMD ["python", "bot.py"]
