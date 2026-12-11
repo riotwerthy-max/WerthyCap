@@ -64,6 +64,18 @@ class DownloadError(Exception):
 # Дополнительные резервные клиенты — встроенный плеер и iOS Producer.
 PLAYER_CLIENT_SETS = [None, ["web_embedded"], ["ios_producer"]]
 
+# Временный backoff для сетевых маршрутов, которые уже зависали на этом хосте.
+_PROXY_COOLDOWNS: dict[str, float] = {}
+_PROXY_BACKOFF_SECONDS = 240
+
+
+def _proxy_route_key(proxy: Optional[str], url: str) -> Optional[str]:
+    if not proxy:
+        return None
+    match = re.match(r"https?://([^/:]+)", url, re.IGNORECASE)
+    host = match.group(1).lower() if match else "unknown"
+    return f"{proxy}|{host}"
+
 
 def _ffmpeg_location() -> Optional[str]:
     if os.path.sep in FFMPEG or (os.path.altsep and os.path.altsep in FFMPEG):
@@ -93,7 +105,7 @@ def _ytdlp_once(url: str, workdir: Path, proxy: Optional[str], clients, cookies:
             progress(1.0, "download")
 
     opts = {
-        "format": "bestvideo[height<=720]+bestaudio/best[height<=720]/best",
+        "format": "best[height<=720]/bestvideo[height<=720]+bestaudio/best",
         "format_sort": ["res:720", "vcodec:h264", "acodec:aac"],
         "merge_output_format": "mp4",
         "outtmpl": str(workdir / "source.%(ext)s"),
@@ -104,11 +116,11 @@ def _ytdlp_once(url: str, workdir: Path, proxy: Optional[str], clients, cookies:
         # Не отключаем Deno: yt-dlp использует его для JS challenge solver.
         "cachedir": False,
         "noprogress": True,
-        "retries": 2,
-        "fragment_retries": 3,
-        "extractor_retries": 2,
+        "retries": 1,
+        "fragment_retries": 2,
+        "extractor_retries": 1,
         "concurrent_fragment_downloads": 4,
-        "socket_timeout": 15,
+        "socket_timeout": 10,
         "geo_bypass": True,
         "progress_hooks": [hook],
     }
@@ -187,7 +199,16 @@ async def download_video(url: str, workdir: Path, *, proxies: list[Optional[str]
     anti_bot_block = False
     proxy_payment_failed = False
 
-    for proxy_index, proxy in enumerate(proxies, 1):
+    loop = asyncio.get_running_loop()
+    active_proxies = []
+    for candidate in proxies:
+        route_key = _proxy_route_key(candidate, url)
+        if route_key and _PROXY_COOLDOWNS.get(route_key, 0.0) > loop.time():
+            log.info("Пропускаю временно медленный прокси для этого сайта")
+            continue
+        active_proxies.append(candidate)
+
+    for proxy_index, proxy in enumerate(active_proxies, 1):
         progress(0.0, "connect")
         log.info("Источник подключения %d/%d: %s", proxy_index, len(proxies),
                  "прокси" if proxy else "напрямую")
@@ -210,9 +231,16 @@ async def download_video(url: str, workdir: Path, *, proxies: list[Optional[str]
                 log.warning("yt-dlp попытка не удалась: %s", last_err[:300])
                 low = last_err.lower()
                 if proxy and ("402 payment required" in low or "tunnel connection failed: 402" in low):
+                    route_key = _proxy_route_key(proxy, url)
+                    if route_key:
+                        _PROXY_COOLDOWNS[route_key] = loop.time() + 600
                     proxy_payment_failed = True
                     log.warning("Прокси отклонён провайдером: HTTP 402 Payment Required; пропускаю остальные профили этого прокси")
                     break
+                if proxy and any(term in low for term in ("timed out", "timeout", "connection", "ssl", "unexpected eof", "reset by peer")):
+                    route_key = _proxy_route_key(proxy, url)
+                    if route_key:
+                        _PROXY_COOLDOWNS[route_key] = loop.time() + _PROXY_BACKOFF_SECONDS
                 if "sign in to confirm" in low or "not a bot" in low:
                     anti_bot_block = True
                     log.warning(
@@ -595,16 +623,16 @@ async def render_clip(src: Path, out: Path, m: Moment, mode: str, max_mb: float,
         ad_index = 1
         inputs += ["-i", str(ad_path)]
     bg_index = 2 if ad_index is not None else 1
-    inputs += ["-f", "lavfi", "-i", f"color=c=black:s={w}x{half_h}:r=24"]
+    inputs += ["-f", "lavfi", "-i", f"color=c=0x10152e:s={w}x{half_h}:r=24"]
 
     def stack(source_label: str, seconds: float, suffix: str) -> str:
         return (
             f"{source_label}scale={w}:{half_h}:force_original_aspect_ratio=decrease,"
             f"pad={w}:{half_h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=24,format=yuv420p[top{suffix}];"
             f"[{bg_index}:v]trim=duration={seconds:.3f},setpts=PTS-STARTPTS,"
-            f"geq=r='128+127*sin(X/24+T*2+sin(Y/31))':"
-            f"g='128+127*sin(Y/19-T*1.5)':"
-            f"b='128+127*sin((X+Y)/29+T*2.2)',fps=24,format=yuv420p[bottom{suffix}];"
+            f"drawbox=x='mod(t*90,iw)':y=0:w=90:h=ih:color=0x5b4bff@0.45:t=fill,"
+            f"drawbox=x='mod(t*90+iw/2,iw)':y=0:w=54:h=ih:color=0x20c8ff@0.30:t=fill,"
+            f"fps=24,format=yuv420p[bottom{suffix}];"
             f"[top{suffix}][bottom{suffix}]vstack=inputs=2,pad={w}:{h}:0:1[stack{suffix}]"
         )
 
