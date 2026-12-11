@@ -645,11 +645,11 @@ async def render_clip(src: Path, out: Path, m: Moment, mode: str, max_mb: float,
     def stack(source_label: str, seconds: float, suffix: str) -> str:
         return (
             f"{source_label}scale={w}:{half_h}:force_original_aspect_ratio=decrease,"
-            f"pad={w}:{half_h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=20,format=yuv420p[top{suffix}];"
+            f"pad={w}:{half_h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=15,format=yuv420p[top{suffix}];"
             f"[{bg_index}:v]trim=duration={seconds:.3f},setpts=PTS-STARTPTS,"
             f"drawbox=x='mod(t*90,iw)':y=0:w=90:h=ih:color=0x5b4bff@0.45:t=fill,"
             f"drawbox=x='mod(t*90+iw/2,iw)':y=0:w=54:h=ih:color=0x20c8ff@0.30:t=fill,"
-            f"fps=20,format=yuv420p[bottom{suffix}];"
+            f"fps=15,format=yuv420p[bottom{suffix}];"
             f"[top{suffix}][bottom{suffix}]vstack=inputs=2,pad={w}:{h}:0:1[stack{suffix}]"
         )
 
@@ -669,7 +669,7 @@ async def render_clip(src: Path, out: Path, m: Moment, mode: str, max_mb: float,
             stack("[srca]", after, "after"),
             f"[{ad_index}:v]trim=duration={ad_duration:.3f},setpts=PTS-STARTPTS,"
             f"scale={w}:{h}:force_original_aspect_ratio=decrease,"
-            f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=20,format=yuv420p[vad]"
+            f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=15,format=yuv420p[vad]"
         ]
         if has_source_audio:
             parts.append(
@@ -700,7 +700,7 @@ async def render_clip(src: Path, out: Path, m: Moment, mode: str, max_mb: float,
     base = inputs + [
         "-filter_complex", graph, "-map", video_map, "-map", audio_map,
         "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1",
-        "-profile:v", "baseline", "-r", "20", "-pix_fmt", "yuv420p",
+        "-profile:v", "baseline", "-r", "15", "-pix_fmt", "yuv420p",
         "-c:a", "aac", "-b:a", "96k", "-ac", "2", "-ar", "44100",
         "-movflags", "+faststart",
     ]
