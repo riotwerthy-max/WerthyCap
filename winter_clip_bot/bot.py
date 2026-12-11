@@ -114,6 +114,32 @@ def allowed(user_id: int) -> bool:
     return is_admin(user_id) or not ALLOWED_USERS or user_id in ALLOWED_USERS
 
 
+SUBSCRIPTION_CHAT = "@WerthyCapVideos"
+SUBSCRIPTION_URL = "https://t.me/WerthyCapVideos"
+VIDEO_TTL_SECONDS = 10 * 60
+
+
+def subscription_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="📢 Подписаться на группу", url=SUBSCRIPTION_URL)],
+        [InlineKeyboardButton(text="🔄 Проверить подписку", callback_data="check_subscription")],
+    ])
+
+
+async def is_subscribed(bot: Bot, user_id: int) -> bool:
+    member = await bot.get_chat_member(SUBSCRIPTION_CHAT, user_id)
+    return member.status in ("creator", "administrator", "member")
+
+
+async def delete_video_later(bot: Bot, chat_id: int, message_id: int) -> None:
+    await asyncio.sleep(VIDEO_TTL_SECONDS)
+    try:
+        await bot.delete_message(chat_id, message_id)
+        log.info("Удалено видео-сообщение chat_id=%s message_id=%s по таймеру", chat_id, message_id)
+    except Exception as exc:
+        log.warning("Не удалось удалить видео-сообщение %s: %s", message_id, exc)
+
+
 def extract_url(text: str) -> str | None:
     match = re.search(r"https?://[^\s<>]+", text or "", re.IGNORECASE)
     if not match:
@@ -586,6 +612,26 @@ async def cb_length(query: CallbackQuery):
     await query.answer("Сохранено")
 
 
+@router.callback_query(F.data == "check_subscription")
+async def cb_check_subscription(query: CallbackQuery, bot: Bot):
+    try:
+        subscribed = await is_subscribed(bot, query.from_user.id)
+    except Exception:
+        log.exception("Не удалось проверить подписку user_id=%s", query.from_user.id)
+        await query.answer("Не удалось проверить. Бот должен быть администратором группы.", show_alert=True)
+        return
+    if not subscribed:
+        await query.answer("Подписка пока не найдена. Подпишись и проверь ещё раз.", show_alert=True)
+        return
+    await query.answer("Подписка подтверждена!")
+    await query.message.edit_text(
+        "✅ Подписка подтверждена! Теперь отправь ссылку на видео.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="🏠 В главное меню", callback_data="home")]
+        ]),
+    )
+
+
 @router.callback_query(F.data == "home")
 async def cb_home(query: CallbackQuery):
     await query.message.answer("🏠 <b>ГЛАВНОЕ МЕНЮ</b>\n\nВыбери, что хочешь сделать:", reply_markup=main_keyboard())
@@ -863,17 +909,19 @@ async def process_video(message: Message, url: str, bot: Bot):
                     f"📨 Клип {index}/{len(moments)} готов — отправляю его.",
                     (index - 1) / len(moments),
                 )
-                await message.answer_video(
+                sent_video = await message.answer_video(
                     video=FSInputFile(output),
                     caption=(
                         f"🎁 <b>Зимний клип {index}/{len(moments)}</b>\n"
                         f"⏱ {fmt_time(moment.start)} – {fmt_time(moment.end)}\n"
                         '❄️ Готов к TikTok / Shorts / Reels!\n'
+                        "⏳ <b>Внимание: это видео автоматически удалится из чата через 10 минут.</b>\n"
                         '<a href="https://t.me/WerthyCapVideos">📢 Больше видео — в нашей группе</a>'
                     ),
                     supports_streaming=True,
                     request_timeout=900,
                 )
+                asyncio.create_task(delete_video_later(bot, sent_video.chat.id, sent_video.message_id))
                 output.unlink(missing_ok=True)
                 progress.set(
                     "render",
@@ -924,6 +972,22 @@ async def on_link(message: Message, bot: Bot):
     parsed = urlparse(url)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         await message.answer("Это некорректная ссылка. Пришли полную ссылку, начинающуюся с https://")
+        return
+    try:
+        subscribed = await is_subscribed(bot, message.from_user.id)
+    except Exception:
+        log.exception("Не удалось проверить подписку перед скачиванием user_id=%s", message.from_user.id)
+        await message.answer(
+            "⚠️ Сейчас не получается проверить подписку. Администратору нужно добавить бота в "
+            "@WerthyCapVideos администратором с правом просмотра участников. Попробуй позже."
+        )
+        return
+    if not subscribed:
+        await message.answer(
+            "🔒 <b>Перед скачиванием подпишись на нашу группу.</b>\n\n"
+            "После подписки нажми «Проверить подписку», затем снова отправь ссылку на видео.",
+            reply_markup=subscription_keyboard(),
+        )
         return
     host = (parsed.hostname or "").lower()
     if "youtube.com" in host or host == "youtu.be" or host.endswith(".youtube.com"):
