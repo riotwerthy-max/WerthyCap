@@ -436,9 +436,9 @@ async def cb_gifts(query: CallbackQuery):
 async def cb_premium(query: CallbackQuery):
     user = await database.get_user(query.from_user.id)
     if user["unlimited"] or is_admin(query.from_user.id):
-        await query.message.answer("💎 <b>ТВОЙ PREMIUM</b>\\n\\nОтправь рекламное видео боту. Оно целиком будет вставляться в середину твоих клипов. Отправь новый ролик, чтобы заменить рекламу.")
+        await query.message.answer("💎 <b>ТВОЙ PREMIUM</b>\n\nОтправь своё рекламное видео. Оно будет вставляться только в твои клипы. Другие пользователи его не увидят. Отправь новый ролик, чтобы заменить рекламу.")
     else:
-        await query.message.answer("💎 <b>PREMIUM</b>\\n\\n• Вечный безлимит на клипы\\n• До 10 клипов за одну обработку\n• Личная реклама целиком в середине только твоих клипов\n• Другие пользователи не увидят твою рекламу\\n• Можно менять рекламу в любой момент\\n\\nОдна покупка — без ежемесячной оплаты.", reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="⭐ Купить за 100 звёзд", callback_data="buy")]]))
+        await query.message.answer("💎 <b>PREMIUM</b>\n\n• Вечный безлимит на клипы\n• До 10 клипов за одну обработку\n• Личная реклама целиком в середине только твоих клипов\n• Другие пользователи не увидят твою рекламу\n• Замена рекламного ролика в любой момент\n• Длина клипа до 60 секунд\n• Выбор оформления: размытый фон или кадрирование\n\nОдна покупка — без ежемесячной оплаты.", reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="⭐ Купить за 100 звёзд", callback_data="buy")]]))
     await query.answer()
 
 
@@ -877,7 +877,7 @@ async def on_link(message: Message, bot: Bot):
     host = (parsed.hostname or "").lower()
     if "youtube.com" in host or host == "youtu.be" or host.endswith(".youtube.com"):
         await message.answer(
-            "⏸ <b>YouTube временно не работает.</b>\\n\\n"
+            "⏸ <b>YouTube временно не работает.</b>\n\n"
             "Пожалуйста, отправляй общедоступные ссылки из <b>Rutube</b> или <b>VK Видео</b>."
         )
         return
