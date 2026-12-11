@@ -484,21 +484,37 @@ async def _run_ffmpeg(args: list[str]) -> None:
         raise RuntimeError("ffmpeg: " + err.decode("utf-8", "ignore")[-800:])
 
 
-async def render_clip(src: Path, out: Path, m: Moment, mode: str, max_mb: float) -> Path:
+async def render_clip(src: Path, out: Path, m: Moment, mode: str, max_mb: float,
+                      ad_path: Optional[Path] = None) -> Path:
     dur = m.duration
-    # битрейт под лимит Telegram (с запасом), но не больше 8 Мбит/с
     budget_kbps = int(min(8000, max(800, (max_mb * 0.92 * 8 * 1024) / dur - 160)))
-    base = ["-y", "-hide_banner", "-ss", f"{m.start:.3f}", "-t", f"{dur:.3f}", "-threads", "1", "-i", str(src),
-            "-filter_complex", _filter(mode), "-map", "[v]", "-map", "0:a:0?",
-            "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1", "-profile:v", "baseline", "-r", "24",
-            "-c:a", "aac", "-b:a", "96k", "-ac", "2", "-ar", "44100", "-movflags", "+faststart"]
-    await _run_ffmpeg(base[:-2] + ["-crf", "25", "-maxrate", f"{budget_kbps}k",
-                                   "-bufsize", f"{budget_kbps * 2}k", "-movflags", "+faststart", str(out)])
+    graph = _filter(mode)
+    inputs = ["-y", "-hide_banner", "-ss", f"{m.start:.3f}", "-t", f"{dur:.3f}",
+              "-threads", "1", "-i", str(src)]
+    video_map = "[v]"
+    if ad_path and ad_path.is_file():
+        inputs += ["-stream_loop", "-1", "-i", str(ad_path)]
+        midpoint = max(0.0, dur / 2 - 2.5)
+        graph += (
+            ";[1:v]trim=duration=5,setpts=PTS-STARTPTS,"
+            "scale=420:236:force_original_aspect_ratio=decrease,"
+            "pad=420:236:(ow-iw)/2:(oh-ih)/2,setsar=1,format=rgba[ad];"
+            f"[v][ad]overlay=(W-w)/2:(H-h)/2:enable='between(t,{midpoint:.3f},{midpoint + 5:.3f})'[vo]"
+        )
+        video_map = "[vo]"
+    base = inputs + [
+        "-filter_complex", graph, "-map", video_map, "-map", "0:a:0?",
+        "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1",
+        "-profile:v", "baseline", "-r", "24", "-c:a", "aac",
+        "-b:a", "96k", "-ac", "2", "-ar", "44100", "-movflags", "+faststart",
+    ]
+    await _run_ffmpeg(base + ["-crf", "25", "-maxrate", f"{budget_kbps}k",
+                              "-bufsize", f"{budget_kbps * 2}k", str(out)])
     size_mb = out.stat().st_size / 1024 / 1024
-    if size_mb > max_mb:  # подстраховка: пережимаем жёстче
+    if size_mb > max_mb:
         kbps = int(budget_kbps * max_mb / size_mb * 0.85)
-        await _run_ffmpeg(base[:-2] + ["-b:v", f"{kbps}k", "-maxrate", f"{kbps}k",
-                                       "-bufsize", f"{kbps}k", "-movflags", "+faststart", str(out)])
+        await _run_ffmpeg(base + ["-b:v", f"{kbps}k", "-maxrate", f"{kbps}k",
+                                  "-bufsize", f"{kbps}k", str(out)])
     return out
 
 
