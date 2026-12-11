@@ -583,8 +583,6 @@ async def render_clip(src: Path, out: Path, m: Moment, mode: str, max_mb: float,
     insert_at = dur / 2 if ad_path and ad_path.is_file() else None
     has_source_audio = await _has_audio(src)
     has_ad_audio = bool(ad_path and ad_path.is_file() and await _has_audio(ad_path))
-    ass_path = await _transcribe_clip(src, m, out.parent, insert_at)
-
     graph = _filter(mode)
     inputs = ["-y", "-hide_banner", "-ss", f"{m.start:.3f}", "-t", f"{dur:.3f}",
               "-threads", "1", "-i", str(src)]
@@ -593,7 +591,10 @@ async def render_clip(src: Path, out: Path, m: Moment, mode: str, max_mb: float,
     output_duration = dur
 
     if insert_at is not None:
-        inputs += ["-stream_loop", "-1", "-i", str(ad_path)]
+        ad_duration = await probe_duration(ad_path)
+        if ad_duration <= 0:
+            raise RuntimeError("Не удалось определить длительность рекламного видео.")
+        inputs += ["-i", str(ad_path)]
         w, h = FORMATS[mode]
         before = max(0.1, insert_at)
         after = max(0.1, dur - insert_at)
@@ -601,7 +602,7 @@ async def render_clip(src: Path, out: Path, m: Moment, mode: str, max_mb: float,
             ";[v]split=2[main_before][main_after];"
             f"[main_before]trim=duration={before:.3f},setpts=PTS-STARTPTS,fps=24,format=yuv420p[vbefore];"
             f"[main_after]trim=start={insert_at:.3f}:duration={after:.3f},setpts=PTS-STARTPTS,fps=24,format=yuv420p[vafter];"
-            f"[1:v]trim=duration=5,setpts=PTS-STARTPTS,"
+            f"[1:v]trim=duration={ad_duration:.3f},setpts=PTS-STARTPTS,"
             f"scale={w}:{h}:force_original_aspect_ratio=decrease,"
             f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=24,format=yuv420p[vad];"
         )
@@ -621,22 +622,18 @@ async def render_clip(src: Path, out: Path, m: Moment, mode: str, max_mb: float,
             )
         if has_ad_audio:
             graph += (
-                "[1:a]atrim=duration=5,asetpts=PTS-STARTPTS,aresample=44100,"
+                f"[1:a]atrim=duration={ad_duration:.3f},asetpts=PTS-STARTPTS,aresample=44100,"
                 "aformat=sample_fmts=fltp:channel_layouts=stereo[aad];"
             )
         else:
-            graph += "anullsrc=r=44100:cl=stereo,atrim=duration=5[aad];"
+            graph += f"anullsrc=r=44100:cl=stereo,atrim=duration={ad_duration:.3f}[aad];"
         graph += (
             "[vbefore][abefore][vad][aad][vafter][aafter]"
             "concat=n=3:v=1:a=1[vout][aout]"
         )
         video_map, audio_map = "[vout]", "[aout]"
-        output_duration += 5.0
+        output_duration += ad_duration
 
-    if ass_path:
-        escaped = str(ass_path).replace("\\", "/").replace(":", "\\:")
-        graph += f";{video_map}ass=filename='{escaped}'[vsub]"
-        video_map = "[vsub]"
 
     budget_kbps = int(min(8000, max(500, (max_mb * 0.92 * 8 * 1024) / output_duration - 160)))
     base = inputs + [
@@ -653,8 +650,6 @@ async def render_clip(src: Path, out: Path, m: Moment, mode: str, max_mb: float,
         kbps = max(300, int(budget_kbps * max_mb / size_mb * 0.85))
         await _run_ffmpeg(base + ["-b:v", f"{kbps}k", "-maxrate", f"{kbps}k",
                                   "-bufsize", f"{kbps}k", str(out)])
-    if ass_path:
-        ass_path.unlink(missing_ok=True)
     return out
 
 # ----------------------------------------------------------------------------
