@@ -59,10 +59,9 @@ class DownloadError(Exception):
 # Скачивание
 # ----------------------------------------------------------------------------
 
-# Наборы клиентов YouTube, которые yt-dlp пробует по очереди, если первый не сработал.
-# None = настройки yt-dlp по умолчанию (самые актуальные).
-# На бесплатном Render (512 MiB) используем JS-less YouTube clients.
-PLAYER_CLIENT_SETS = [None, ["android_vr"], ["visionos"]]
+# Сначала используем актуальные клиенты yt-dlp по умолчанию.
+# Дополнительные резервные клиенты — встроенный плеер и iOS Producer.
+PLAYER_CLIENT_SETS = [None, ["web_embedded"], ["ios_producer"]]
 
 
 def _ffmpeg_location() -> Optional[str]:
@@ -157,6 +156,9 @@ def explain_error(text: str) -> str:
         return "YouTube требует подтверждения возраста. Бот не может пройти эту проверку за пользователя. Выбери общедоступное видео или ссылку с другой платформы."
     if "video unavailable" in t or "not available" in t:
         return "Видео недоступно (удалено или заблокировано в регионе). Попробуй с PROXY из другой страны."
+    if "failed to extract any player response" in t:
+        return ("YouTube не отдал данные плеера. Это может быть временное ограничение "
+                "или сбой ответа YouTube. Попробуй позже либо общедоступное видео с другой платформы.")
     if "unsupported url" in t:
         return "Этот сайт не поддерживается 😔 Пришли ссылку на YouTube, Rutube, VK Video и т.п."
     if any(k in t for k in ("timed out", "timeout", "connection", "network is unreachable",
@@ -182,6 +184,7 @@ async def download_video(url: str, workdir: Path, *, proxies: list[Optional[str]
     client_sets = PLAYER_CLIENT_SETS if is_youtube else [None]
     last_err = ""
     anti_bot_block = False
+    proxy_payment_failed = False
 
     for proxy_index, proxy in enumerate(proxies, 1):
         progress(0.0, "connect")
@@ -205,6 +208,10 @@ async def download_video(url: str, workdir: Path, *, proxies: list[Optional[str]
                 last_err = str(exc)
                 log.warning("yt-dlp попытка не удалась: %s", last_err[:300])
                 low = last_err.lower()
+                if proxy and ("402 payment required" in low or "tunnel connection failed: 402" in low):
+                    proxy_payment_failed = True
+                    log.warning("Прокси отклонён провайдером: HTTP 402 Payment Required; пропускаю остальные профили этого прокси")
+                    break
                 if "sign in to confirm" in low or "not a bot" in low:
                     anti_bot_block = True
                     log.warning(
@@ -235,6 +242,12 @@ async def download_video(url: str, workdir: Path, *, proxies: list[Optional[str]
             log.warning("Резервный источник Cobalt не помог: %s", str(exc)[:300])
             last_err = f"{last_err}; Cobalt: {exc}" if last_err else str(exc)
 
+    if proxy_payment_failed and "failed to extract any player response" in last_err.lower():
+        raise DownloadError(
+            "YouTube не вернул данные видео с прямого подключения, а провайдер прокси отклонил подключения "
+            "с ошибкой 402 Payment Required. Проверь оплату/лимит прокси. Попробуй позже или пришли "
+            "общедоступную ссылку с Rutube, VK Видео или Дзена."
+        )
     if anti_bot_block and not cobalt_url:
         raise DownloadError(
             "YouTube заблокировал скачивание для этого серверного подключения. "
