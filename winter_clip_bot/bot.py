@@ -818,10 +818,10 @@ async def process_video(message: Message, url: str, bot: Bot):
     job_dir = WORK / f"{user_id}_{uuid.uuid4().hex[:10]}"
     job_dir.mkdir(parents=True, exist_ok=True)
     settings = user_settings(user_id)
-    proxies = PROXIES + ([None] if TRY_DIRECT else [])
-    if not proxies:
-        proxies = [None]
-    log.info("Конфигурация загрузки: прокси=%d, прямое подключение=%s", len(PROXIES), TRY_DIRECT)
+    # Для скачивания видео используем только прямое соединение.
+    # Медленные/нерабочие прокси не должны добавлять повторные попытки и задержки.
+    proxies = [None]
+    log.info("Конфигурация загрузки: только прямое подключение; прокси отключены")
     cookies_path = Path(COOKIES_FILE)
     if not cookies_path.is_absolute():
         cookies_path = BASE / cookies_path
