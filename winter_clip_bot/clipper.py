@@ -106,8 +106,8 @@ def _ytdlp_once(url: str, workdir: Path, proxy: Optional[str], clients, cookies:
             progress(1.0, "download")
 
     opts = {
-        "format": "best[height<=720]/bestvideo[height<=720]+bestaudio/best",
-        "format_sort": ["res:720", "vcodec:h264", "acodec:aac"],
+        "format": "best[height<=480]/bestvideo[height<=480]+bestaudio/best[height<=720]/best",
+        "format_sort": ["res:480", "vcodec:h264", "acodec:aac"],
         "merge_output_format": "mp4",
         "outtmpl": str(workdir / "source.%(ext)s"),
         "noplaylist": True,
@@ -120,7 +120,7 @@ def _ytdlp_once(url: str, workdir: Path, proxy: Optional[str], clients, cookies:
         "retries": 0,
         "fragment_retries": 1,
         "extractor_retries": 0,
-        "concurrent_fragment_downloads": 4,
+        "concurrent_fragment_downloads": 8,
         "socket_timeout": 7,
         "geo_bypass": True,
         "progress_hooks": [hook],
