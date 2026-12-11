@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 import numpy as np
+import aiohttp
 
 log = logging.getLogger("clipper")
 
@@ -484,39 +485,177 @@ async def _run_ffmpeg(args: list[str]) -> None:
         raise RuntimeError("ffmpeg: " + err.decode("utf-8", "ignore")[-800:])
 
 
+async def _has_audio(path: Path) -> bool:
+    proc = await asyncio.create_subprocess_exec(
+        "ffprobe", "-v", "error", "-select_streams", "a:0",
+        "-show_entries", "stream=codec_type", "-of", "csv=p=0", str(path),
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+    )
+    out, _ = await proc.communicate()
+    return bool(out.strip())
+
+
+def _ass_time(seconds: float) -> str:
+    value = max(0, int(round(seconds * 100)))
+    hours, value = divmod(value, 360000)
+    minutes, value = divmod(value, 6000)
+    secs, centis = divmod(value, 100)
+    return f"{hours}:{minutes:02d}:{secs:02d}.{centis:02d}"
+
+
+def _ass_escape(value: str) -> str:
+    return (value.replace("\\", "\\\\").replace("{", "\\{")
+            .replace("}", "\\}").replace("\r", "").replace("\n", "\\N"))
+
+
+async def _transcribe_clip(src: Path, moment: Moment, work_dir: Path,
+                           insert_at: Optional[float] = None) -> Optional[Path]:
+    api_key = os.getenv("GROQ_API_KEY", "").strip()
+    if not api_key:
+        log.warning("Subtitles disabled: GROQ_API_KEY is not configured")
+        return None
+
+    audio_path = work_dir / f"speech_{os.getpid()}_{int(moment.start * 1000)}.mp3"
+    await _run_ffmpeg([
+        "-y", "-hide_banner", "-ss", f"{moment.start:.3f}", "-t",
+        f"{moment.duration:.3f}", "-i", str(src), "-vn", "-ac", "1",
+        "-ar", "16000", "-b:a", "64k", str(audio_path),
+    ])
+    try:
+        form = aiohttp.FormData()
+        form.add_field("file", audio_path.read_bytes(),
+                       filename="clip.mp3", content_type="audio/mpeg")
+        form.add_field("model", os.getenv("GROQ_WHISPER_MODEL", "whisper-large-v3-turbo"))
+        form.add_field("response_format", "verbose_json")
+        form.add_field("timestamp_granularities[]", "segment")
+        timeout = aiohttp.ClientTimeout(total=180, connect=20)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.post(
+                "https://api.groq.com/openai/v1/audio/transcriptions",
+                headers={"Authorization": f"Bearer {api_key}"},
+                data=form,
+            ) as response:
+                if response.status >= 400:
+                    detail = (await response.text())[:400]
+                    raise RuntimeError(f"Groq transcription HTTP {response.status}: {detail}")
+                payload = await response.json()
+
+        segments = payload.get("segments") or []
+        if not segments and payload.get("text"):
+            segments = [{"start": 0.0, "end": moment.duration, "text": payload["text"]}]
+        if not segments:
+            return None
+
+        ass_path = work_dir / f"subtitles_{os.getpid()}_{int(moment.start * 1000)}.ass"
+        lines = [
+            "[Script Info]", "ScriptType: v4.00+", "PlayResX: 480", "PlayResY: 854",
+            "WrapStyle: 2", "ScaledBorderAndShadow: yes", "",
+            "[V4+ Styles]",
+            "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
+            "Style: Soft,Arial,24,&H00FFFFFF,&H0000FFFF,&H00202020,&H90000000,-1,0,0,0,100,100,0,0,3,1.5,0,2,28,28,68,1",
+            "", "[Events]",
+            "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+        ]
+        for segment in segments:
+            begin = max(0.0, float(segment.get("start", 0)))
+            finish = max(begin + 0.15, float(segment.get("end", begin + 1)))
+            if insert_at is not None and begin >= insert_at:
+                begin += 5.0
+                finish += 5.0
+            elif insert_at is not None and finish > insert_at:
+                finish += 5.0
+            text = _ass_escape(str(segment.get("text", "")).strip())
+            if text:
+                lines.append(
+                    f"Dialogue: 0,{_ass_time(begin)},{_ass_time(finish)},Soft,,0,0,0,,{{\\fad(100,120)}}{text}"
+                )
+        if len(lines) <= 11:
+            return None
+        ass_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return ass_path
+    finally:
+        audio_path.unlink(missing_ok=True)
+
+
 async def render_clip(src: Path, out: Path, m: Moment, mode: str, max_mb: float,
                       ad_path: Optional[Path] = None) -> Path:
     dur = m.duration
-    budget_kbps = int(min(8000, max(800, (max_mb * 0.92 * 8 * 1024) / dur - 160)))
+    insert_at = dur / 2 if ad_path and ad_path.is_file() else None
+    has_source_audio = await _has_audio(src)
+    has_ad_audio = bool(ad_path and ad_path.is_file() and await _has_audio(ad_path))
+    ass_path = await _transcribe_clip(src, m, out.parent, insert_at)
+
     graph = _filter(mode)
     inputs = ["-y", "-hide_banner", "-ss", f"{m.start:.3f}", "-t", f"{dur:.3f}",
               "-threads", "1", "-i", str(src)]
     video_map = "[v]"
-    if ad_path and ad_path.is_file():
+    audio_map = "0:a:0?"
+    output_duration = dur
+
+    if insert_at is not None:
         inputs += ["-stream_loop", "-1", "-i", str(ad_path)]
-        midpoint = max(0.0, dur / 2 - 2.5)
+        w, h = FORMATS[mode]
+        before = max(0.1, insert_at)
+        after = max(0.1, dur - insert_at)
         graph += (
-            ";[1:v]trim=duration=5,setpts=PTS-STARTPTS,"
-            "scale=420:236:force_original_aspect_ratio=decrease,"
-            "pad=420:236:(ow-iw)/2:(oh-ih)/2,setsar=1,format=rgba[ad];"
-            f"[v][ad]overlay=(W-w)/2:(H-h)/2:enable='between(t,{midpoint:.3f},{midpoint + 5:.3f})'[vo]"
+            ";[v]split=2[main_before][main_after];"
+            f"[main_before]trim=duration={before:.3f},setpts=PTS-STARTPTS[vbefore];"
+            f"[main_after]trim=start={insert_at:.3f}:duration={after:.3f},setpts=PTS-STARTPTS[vafter];"
+            f"[1:v]trim=duration=5,setpts=PTS-STARTPTS,"
+            f"scale={w}:{h}:force_original_aspect_ratio=decrease,"
+            f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=24,format=yuv420p[vad];"
         )
-        video_map = "[vo]"
+        if has_source_audio:
+            graph += (
+                "[0:a]asplit=2[amain_before][amain_after];"
+                f"[amain_before]atrim=duration={before:.3f},asetpts=PTS-STARTPTS,"
+                "aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo[abefore];"
+                f"[amain_after]atrim=start={insert_at:.3f}:duration={after:.3f},"
+                "asetpts=PTS-STARTPTS,aresample=44100,"
+                "aformat=sample_fmts=fltp:channel_layouts=stereo[aafter];"
+            )
+        else:
+            graph += (
+                f"anullsrc=r=44100:cl=stereo,atrim=duration={before:.3f}[abefore];"
+                f"anullsrc=r=44100:cl=stereo,atrim=duration={after:.3f}[aafter];"
+            )
+        if has_ad_audio:
+            graph += (
+                "[1:a]atrim=duration=5,asetpts=PTS-STARTPTS,aresample=44100,"
+                "aformat=sample_fmts=fltp:channel_layouts=stereo[aad];"
+            )
+        else:
+            graph += "anullsrc=r=44100:cl=stereo,atrim=duration=5[aad];"
+        graph += (
+            "[vbefore][abefore][vad][aad][vafter][aafter]"
+            "concat=n=3:v=1:a=1[vout][aout]"
+        )
+        video_map, audio_map = "[vout]", "[aout]"
+        output_duration += 5.0
+
+    if ass_path:
+        escaped = str(ass_path).replace("\\", "/").replace(":", "\\:")
+        graph += f";{video_map}ass=filename='{escaped}'[vsub]"
+        video_map = "[vsub]"
+
+    budget_kbps = int(min(8000, max(500, (max_mb * 0.92 * 8 * 1024) / output_duration - 160)))
     base = inputs + [
-        "-filter_complex", graph, "-map", video_map, "-map", "0:a:0?",
+        "-filter_complex", graph, "-map", video_map, "-map", audio_map,
         "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1",
-        "-profile:v", "baseline", "-r", "24", "-c:a", "aac",
-        "-b:a", "96k", "-ac", "2", "-ar", "44100", "-movflags", "+faststart",
+        "-profile:v", "baseline", "-r", "24", "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-b:a", "96k", "-ac", "2", "-ar", "44100",
+        "-movflags", "+faststart",
     ]
     await _run_ffmpeg(base + ["-crf", "25", "-maxrate", f"{budget_kbps}k",
                               "-bufsize", f"{budget_kbps * 2}k", str(out)])
     size_mb = out.stat().st_size / 1024 / 1024
     if size_mb > max_mb:
-        kbps = int(budget_kbps * max_mb / size_mb * 0.85)
+        kbps = max(300, int(budget_kbps * max_mb / size_mb * 0.85))
         await _run_ffmpeg(base + ["-b:v", f"{kbps}k", "-maxrate", f"{kbps}k",
                                   "-bufsize", f"{kbps}k", str(out)])
+    if ass_path:
+        ass_path.unlink(missing_ok=True)
     return out
-
 
 # ----------------------------------------------------------------------------
 def fmt_time(sec: float) -> str:
