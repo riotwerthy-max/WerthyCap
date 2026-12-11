@@ -587,7 +587,7 @@ async def render_clip(src: Path, out: Path, m: Moment, mode: str, max_mb: float,
     has_source_audio = await _has_audio(src)
     has_ad_audio = bool(ad_path and ad_path.is_file() and await _has_audio(ad_path))
     w, h = FORMATS[mode]
-    half_h = h // 2
+    half_h = (h // 2) & ~1
     inputs = ["-y", "-hide_banner", "-ss", f"{m.start:.3f}", "-t", f"{dur:.3f}",
               "-threads", "1", "-i", str(src)]
     ad_index = None
@@ -605,7 +605,7 @@ async def render_clip(src: Path, out: Path, m: Moment, mode: str, max_mb: float,
             f"geq=r='128+127*sin(X/24+T*2+sin(Y/31))':"
             f"g='128+127*sin(Y/19-T*1.5)':"
             f"b='128+127*sin((X+Y)/29+T*2.2)',fps=24,format=yuv420p[bottom{suffix}];"
-            f"[top{suffix}][bottom{suffix}]vstack=inputs=2[stack{suffix}]"
+            f"[top{suffix}][bottom{suffix}]vstack=inputs=2,pad={w}:{h}:0:1[stack{suffix}]"
         )
 
     if insert_at is None:
