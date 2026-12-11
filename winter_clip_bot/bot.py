@@ -960,21 +960,20 @@ async def on_link(message: Message, bot: Bot):
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         await message.answer("Это некорректная ссылка. Пришли полную ссылку, начинающуюся с https://")
         return
+    host = (parsed.hostname or "").lower()
+    if "youtube.com" in host or host == "youtu.be" or host.endswith(".youtube.com"):
+        await message.answer(
+            "⏸ <b>YouTube временно не работает.</b>\\n\\n"
+            "Пожалуйста, отправляй общедоступные ссылки из <b>Rutube</b> или <b>VK Видео</b>."
+        )
+        return
     PENDING_LINKS[message.from_user.id] = url
     await message.answer(
-        "🔒 <b>Перед скачиванием подпишись на нашу группу.</b>\n\n"
+        "🔒 <b>Перед скачиванием подпишись на нашу группу.</b>\\n\\n"
         "После подписки нажми «Продолжить». Проверка подписки отключена — бот не требует прав администратора.",
         reply_markup=subscription_keyboard(),
     )
     return
-    host = (parsed.hostname or "").lower()
-    if "youtube.com" in host or host == "youtu.be" or host.endswith(".youtube.com"):
-        await message.answer(
-            "⏸ <b>YouTube временно не работает.</b>\n\n"
-            "Пожалуйста, отправляй общедоступные ссылки из <b>Rutube</b> или <b>VK Видео</b>."
-        )
-        return
-    await process_video(message, url, bot)
 
 
 @router.message(F.video | (F.document & F.document.mime_type.startswith("video/")))
