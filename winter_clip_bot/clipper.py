@@ -33,11 +33,11 @@ FFMPEG = os.getenv("FFMPEG_BIN", "ffmpeg")
 # Размеры выходного видео для разных режимов
 FORMATS = {
     # 9:16, вся картинка 16:9 по центру + размытый фон сверху/снизу (ничего не обрезается)
-    "blur": (480, 854),
+    "blur": (360, 640),
     # 9:16 на весь экран, центр кадра обрезается по бокам
-    "crop": (480, 854),
+    "crop": (360, 640),
     # классический горизонтальный 16:9
-    "wide": (854, 480),
+    "wide": (640, 360),
 }
 
 
@@ -106,8 +106,8 @@ def _ytdlp_once(url: str, workdir: Path, proxy: Optional[str], clients, cookies:
             progress(1.0, "download")
 
     opts = {
-        "format": "best[height<=480]/bestvideo[height<=480]+bestaudio/best[height<=720]/best",
-        "format_sort": ["res:480", "vcodec:h264", "acodec:aac"],
+        "format": "best[height<=360]/bestvideo[height<=360]+bestaudio/best[height<=480]/best",
+        "format_sort": ["res:360", "vcodec:h264", "acodec:aac"],
         "merge_output_format": "mp4",
         "outtmpl": str(workdir / "source.%(ext)s"),
         "noplaylist": True,
@@ -510,8 +510,8 @@ def _filter(mode: str) -> str:
         return (
             "[0:v]split=2[bg][fg];"
             "[bg]scale=120:214:force_original_aspect_ratio=increase,crop=120:214,"
-            "boxblur=4:1,eq=brightness=-0.06,scale=480:854[bgb];"
-            "[fg]scale=480:854:force_original_aspect_ratio=decrease[fgs];"
+            f"boxblur=4:1,eq=brightness=-0.06,scale={w}:{h}[bgb];"
+            f"[fg]scale={w}:{h}:force_original_aspect_ratio=decrease[fgs];"
             "[bgb][fgs]overlay=(W-w)/2:(H-h)/2,setsar=1,format=yuv420p[v]"
         )
     if mode == "crop":
@@ -592,7 +592,7 @@ async def _transcribe_clip(src: Path, moment: Moment, work_dir: Path,
 
         ass_path = work_dir / f"subtitles_{os.getpid()}_{int(moment.start * 1000)}.ass"
         lines = [
-            "[Script Info]", "ScriptType: v4.00+", "PlayResX: 480", "PlayResY: 854",
+            "[Script Info]", "ScriptType: v4.00+", "PlayResX: 360", "PlayResY: 640",
             "WrapStyle: 2", "ScaledBorderAndShadow: yes", "",
             "[V4+ Styles]",
             "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
@@ -640,18 +640,18 @@ async def render_clip(src: Path, out: Path, m: Moment, mode: str, max_mb: float,
         ad_index = 1
         inputs += ["-i", str(ad_path)]
     bg_index = 2 if ad_index is not None else 1
-    inputs += ["-f", "lavfi", "-i", f"color=c=0x10152e:s={w}x{half_h}:r=24"]
+    inputs += ["-f", "lavfi", "-i", f"color=c=0x10152e:s={w}x{half_h}:r=12"]
 
     def stack(source_label: str, seconds: float, suffix: str) -> str:
         return (
             f"{source_label}scale={w}:{half_h}:force_original_aspect_ratio=decrease,"
-            f"pad={w}:{half_h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=15,format=yuv420p[top{suffix}];"
+            f"pad={w}:{half_h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=12,format=yuv420p[top{suffix}];"
             f"[{bg_index}:v]trim=duration={seconds:.3f},setpts=PTS-STARTPTS,"
             f"drawbox=x=0:y='mod(t*30,ih*1.6)-ih*0.3':w=iw:h='ih*0.7':color=0x13dfff@0.85:t=fill,"
             f"drawbox=x=0:y='mod(ih-t*24,ih*1.6)-ih*0.3':w=iw:h='ih*0.7':color=0xa855f7@0.85:t=fill,"
             f"drawbox=x='mod(t*24,iw*1.4)-iw*0.2':y=0:w='iw*0.6':h=ih:color=0xff4da6@0.6:t=fill,"
             f"boxblur=20:1,hue=h='sin(t*0.35)*0.22':s=1.55,"
-            f"eq=brightness=-0.04:contrast=1.08,fps=15,format=yuv420p[bottom{suffix}];"
+            f"eq=brightness=-0.04:contrast=1.08,fps=12,format=yuv420p[bottom{suffix}];"
             f"[top{suffix}][bottom{suffix}]vstack=inputs=2,pad={w}:{h}:0:1[stack{suffix}]"
         )
 
@@ -671,7 +671,7 @@ async def render_clip(src: Path, out: Path, m: Moment, mode: str, max_mb: float,
             stack("[srca]", after, "after"),
             f"[{ad_index}:v]trim=duration={ad_duration:.3f},setpts=PTS-STARTPTS,"
             f"scale={w}:{h}:force_original_aspect_ratio=decrease,"
-            f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=15,format=yuv420p[vad]"
+            f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=12,format=yuv420p[vad]"
         ]
         if has_source_audio:
             parts.append(
@@ -702,7 +702,7 @@ async def render_clip(src: Path, out: Path, m: Moment, mode: str, max_mb: float,
     base = inputs + [
         "-filter_complex", graph, "-map", video_map, "-map", audio_map,
         "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1",
-        "-profile:v", "baseline", "-r", "15", "-pix_fmt", "yuv420p",
+        "-profile:v", "baseline", "-r", "12", "-pix_fmt", "yuv420p",
         "-c:a", "aac", "-b:a", "96k", "-ac", "2", "-ar", "44100",
         "-movflags", "+faststart",
     ]
