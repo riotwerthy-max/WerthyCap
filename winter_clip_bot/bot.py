@@ -435,7 +435,7 @@ async def cb_gifts(query: CallbackQuery):
 @router.callback_query(F.data == "premium")
 async def cb_premium(query: CallbackQuery):
     user = await database.get_user(query.from_user.id)
-    if user["unlimited"]:
+    if user["unlimited"] or is_admin(query.from_user.id):
         await query.message.answer("💎 <b>ТВОЙ PREMIUM</b>\\n\\nОтправь рекламное видео боту. До 5 секунд будут вставляться в середину твоих клипов. Отправь новый ролик, чтобы заменить рекламу.")
     else:
         await query.message.answer("💎 <b>PREMIUM</b>\\n\\n• Вечный безлимит на клипы\\n• Собственный рекламный видеоролик до 5 секунд внутри клипов\\n• Можно менять рекламу в любой момент\\n\\nОдна покупка — без ежемесячной оплаты.", reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="⭐ Купить за 100 звёзд", callback_data="buy")]]))
@@ -785,7 +785,7 @@ async def process_video(message: Message, url: str, bot: Bot):
 
             title = safe_name(info.get("title") or "video")
             ad_path = None
-            if (await database.get_user(user_id))["unlimited"] and settings.get("ad_video_file_id"):
+            if ((await database.get_user(user_id))["unlimited"] or is_admin(user_id)) and settings.get("ad_video_file_id"):
                 try:
                     ad_file = await bot.get_file(settings["ad_video_file_id"])
                     ad_path = job_dir / "premium_ad.mp4"
@@ -874,20 +874,31 @@ async def on_link(message: Message, bot: Bot):
     await process_video(message, url, bot)
 
 
-@router.message(F.video)
+@router.message(F.video | (F.document & F.document.mime_type.startswith("video/")))
 async def on_premium_ad_video(message: Message):
     if not message.from_user or not allowed(message.from_user.id):
         return
     user = await database.get_user(message.from_user.id)
-    if not user["unlimited"]:
-        await message.answer("Рекламные вставки доступны в Premium. Открой раздел «Возможности Premium».", reply_markup=main_keyboard())
+    if not (user["unlimited"] or is_admin(message.from_user.id)):
+        await message.answer(
+            "Рекламные вставки доступны в Premium. Открой раздел «Возможности Premium».",
+            reply_markup=main_keyboard(),
+        )
         return
     video = message.video
-    if not video or video.duration > 30 or (video.file_size and video.file_size > 20 * 1024 * 1024):
-        await message.answer("Пришли рекламное видео до 30 секунд и размером до 20 МБ. В клип будет вставлено до 5 секунд.")
+    document = message.document
+    file_id = video.file_id if video else document.file_id
+    file_size = (video.file_size if video else document.file_size) or 0
+    duration = video.duration if video else None
+    if file_size > 20 * 1024 * 1024 or (duration is not None and duration < 5):
+        await message.answer("Пришли видео не короче 5 секунд и размером до 20 МБ.")
         return
-    set_user_setting(message.from_user.id, "ad_video_file_id", video.file_id)
-    await message.answer("Рекламное видео сохранено. До 5 секунд будут вставляться в середину следующих клипов. Для замены отправь другой ролик.")
+    set_user_setting(message.from_user.id, "ad_video_file_id", file_id)
+    await message.answer(
+        "Рекламный ролик сохранён. Теперь первые 5 секунд этого видео будут "
+        "вставляться отдельным фрагментом ровно в середину каждого твоего клипа. "
+        "Основной клип продолжится после рекламы. Чтобы заменить ролик, отправь новый."
+    )
 
 
 @router.message(F.sticker)
