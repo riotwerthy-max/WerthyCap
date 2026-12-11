@@ -599,8 +599,8 @@ async def render_clip(src: Path, out: Path, m: Moment, mode: str, max_mb: float,
         after = max(0.1, dur - insert_at)
         graph += (
             ";[v]split=2[main_before][main_after];"
-            f"[main_before]trim=duration={before:.3f},setpts=PTS-STARTPTS[vbefore];"
-            f"[main_after]trim=start={insert_at:.3f}:duration={after:.3f},setpts=PTS-STARTPTS[vafter];"
+            f"[main_before]trim=duration={before:.3f},setpts=PTS-STARTPTS,fps=24,format=yuv420p[vbefore];"
+            f"[main_after]trim=start={insert_at:.3f}:duration={after:.3f},setpts=PTS-STARTPTS,fps=24,format=yuv420p[vafter];"
             f"[1:v]trim=duration=5,setpts=PTS-STARTPTS,"
             f"scale={w}:{h}:force_original_aspect_ratio=decrease,"
             f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=24,format=yuv420p[vad];"
