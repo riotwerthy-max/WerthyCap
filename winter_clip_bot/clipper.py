@@ -579,61 +579,77 @@ async def _transcribe_clip(src: Path, moment: Moment, work_dir: Path,
 
 async def render_clip(src: Path, out: Path, m: Moment, mode: str, max_mb: float,
                       ad_path: Optional[Path] = None) -> Path:
+    """Исходное видео сверху, бесплатная анимированная залипалка снизу.
+    Личная реклама Premium вставляется отдельным полноэкранным фрагментом.
+    """
     dur = m.duration
     insert_at = dur / 2 if ad_path and ad_path.is_file() else None
     has_source_audio = await _has_audio(src)
     has_ad_audio = bool(ad_path and ad_path.is_file() and await _has_audio(ad_path))
-    graph = _filter(mode)
+    w, h = FORMATS[mode]
+    half_h = h // 2
     inputs = ["-y", "-hide_banner", "-ss", f"{m.start:.3f}", "-t", f"{dur:.3f}",
               "-threads", "1", "-i", str(src)]
-    video_map = "[v]"
-    audio_map = "0:a:0?"
-    output_duration = dur
-
+    ad_index = None
     if insert_at is not None:
+        ad_index = 1
+        inputs += ["-i", str(ad_path)]
+    bg_index = 2 if ad_index is not None else 1
+    inputs += ["-f", "lavfi", "-i", f"color=c=black:s={w}x{half_h}:r=24"]
+
+    def stack(source_label: str, seconds: float, suffix: str) -> str:
+        return (
+            f"{source_label}scale={w}:{half_h}:force_original_aspect_ratio=decrease,"
+            f"pad={w}:{half_h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=24,format=yuv420p[top{suffix}];"
+            f"[{bg_index}:v]trim=duration={seconds:.3f},setpts=PTS-STARTPTS,"
+            f"geq=r='128+127*sin(X/24+T*2+sin(Y/31))':"
+            f"g='128+127*sin(Y/19-T*1.5)':"
+            f"b='128+127*sin((X+Y)/29+T*2.2)',fps=24,format=yuv420p[bottom{suffix}];"
+            f"[top{suffix}][bottom{suffix}]vstack=inputs=2[stack{suffix}]"
+        )
+
+    if insert_at is None:
+        graph = stack("[0:v]", dur, "main")
+        video_map, audio_map, output_duration = "[stackmain]", "0:a:0?", dur
+    else:
         ad_duration = await probe_duration(ad_path)
         if ad_duration <= 0:
             raise RuntimeError("Не удалось определить длительность рекламного видео.")
-        inputs += ["-i", str(ad_path)]
-        w, h = FORMATS[mode]
-        before = max(0.1, insert_at)
-        after = max(0.1, dur - insert_at)
-        graph += (
-            ";[v]split=2[main_before][main_after];"
-            f"[main_before]trim=duration={before:.3f},setpts=PTS-STARTPTS,fps=24,format=yuv420p[vbefore];"
-            f"[main_after]trim=start={insert_at:.3f}:duration={after:.3f},setpts=PTS-STARTPTS,fps=24,format=yuv420p[vafter];"
-            f"[1:v]trim=duration={ad_duration:.3f},setpts=PTS-STARTPTS,"
+        before, after = max(0.1, insert_at), max(0.1, dur - insert_at)
+        parts = [
+            f"[0:v]split=2[srcbefore][srcafter];"
+            f"[srcbefore]trim=duration={before:.3f},setpts=PTS-STARTPTS[srcb];"
+            f"[srcafter]trim=start={insert_at:.3f}:duration={after:.3f},setpts=PTS-STARTPTS[srca]",
+            stack("[srcb]", before, "before"),
+            stack("[srca]", after, "after"),
+            f"[{ad_index}:v]trim=duration={ad_duration:.3f},setpts=PTS-STARTPTS,"
             f"scale={w}:{h}:force_original_aspect_ratio=decrease,"
-            f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=24,format=yuv420p[vad];"
-        )
+            f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=24,format=yuv420p[vad]"
+        ]
         if has_source_audio:
-            graph += (
-                "[0:a]asplit=2[amain_before][amain_after];"
-                f"[amain_before]atrim=duration={before:.3f},asetpts=PTS-STARTPTS,"
+            parts.append(
+                f"[0:a]asplit=2[amainbefore][amainafter];"
+                f"[amainbefore]atrim=duration={before:.3f},asetpts=PTS-STARTPTS,"
                 "aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo[abefore];"
-                f"[amain_after]atrim=start={insert_at:.3f}:duration={after:.3f},"
+                f"[amainafter]atrim=start={insert_at:.3f}:duration={after:.3f},"
                 "asetpts=PTS-STARTPTS,aresample=44100,"
-                "aformat=sample_fmts=fltp:channel_layouts=stereo[aafter];"
+                "aformat=sample_fmts=fltp:channel_layouts=stereo[aafter]"
             )
         else:
-            graph += (
+            parts.append(
                 f"anullsrc=r=44100:cl=stereo,atrim=duration={before:.3f}[abefore];"
-                f"anullsrc=r=44100:cl=stereo,atrim=duration={after:.3f}[aafter];"
+                f"anullsrc=r=44100:cl=stereo,atrim=duration={after:.3f}[aafter]"
             )
         if has_ad_audio:
-            graph += (
-                f"[1:a]atrim=duration={ad_duration:.3f},asetpts=PTS-STARTPTS,aresample=44100,"
-                "aformat=sample_fmts=fltp:channel_layouts=stereo[aad];"
+            parts.append(
+                f"[{ad_index}:a]atrim=duration={ad_duration:.3f},asetpts=PTS-STARTPTS,"
+                "aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo[aad]"
             )
         else:
-            graph += f"anullsrc=r=44100:cl=stereo,atrim=duration={ad_duration:.3f}[aad];"
-        graph += (
-            "[vbefore][abefore][vad][aad][vafter][aafter]"
-            "concat=n=3:v=1:a=1[vout][aout]"
-        )
-        video_map, audio_map = "[vout]", "[aout]"
-        output_duration += ad_duration
-
+            parts.append(f"anullsrc=r=44100:cl=stereo,atrim=duration={ad_duration:.3f}[aad]")
+        parts.append("[stackbefore][abefore][vad][aad][stackafter][aafter]concat=n=3:v=1:a=1[vout][aout]")
+        graph = ";".join(parts)
+        video_map, audio_map, output_duration = "[vout]", "[aout]", dur + ad_duration
 
     budget_kbps = int(min(8000, max(500, (max_mb * 0.92 * 8 * 1024) / output_duration - 160)))
     base = inputs + [
