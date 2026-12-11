@@ -461,6 +461,8 @@ async def cb_fortune(query: CallbackQuery):
     symbols = ["🍀", "❄️", "⭐", "🎁", "💎", "7️⃣", "🔥", "🪙"]
     won = random.randrange(216) == 0
     result = ["7️⃣", "7️⃣", "7️⃣"] if won else [random.choice(symbols) for _ in range(3)]
+    if not won and result[0] == result[1] == result[2]:
+        result[2] = symbols[(symbols.index(result[2]) + 1) % len(symbols)]
     spin_message = await query.message.answer(
         "🎡 <b>КОЛЕСО ФОРТУНЫ WERTHYCAP</b>\n\n"
         "✨ <b>Запускаю барабан удачи…</b>\n"
