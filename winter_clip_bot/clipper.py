@@ -93,8 +93,8 @@ def _ytdlp_once(url: str, workdir: Path, proxy: Optional[str], clients, cookies:
             progress(1.0, "download")
 
     opts = {
-        "format": "bv*+ba/b",
-        "format_sort": ["res:1080", "vcodec:h264", "acodec:aac"],
+        "format": "bestvideo[height<=720]+bestaudio/best[height<=720]/best",
+        "format_sort": ["res:720", "vcodec:h264", "acodec:aac"],
         "merge_output_format": "mp4",
         "outtmpl": str(workdir / "source.%(ext)s"),
         "noplaylist": True,
@@ -104,11 +104,11 @@ def _ytdlp_once(url: str, workdir: Path, proxy: Optional[str], clients, cookies:
         # Не отключаем Deno: yt-dlp использует его для JS challenge solver.
         "cachedir": False,
         "noprogress": True,
-        "retries": 5,
-        "fragment_retries": 10,
-        "extractor_retries": 3,
-        "concurrent_fragment_downloads": 1,
-        "socket_timeout": 30,
+        "retries": 2,
+        "fragment_retries": 3,
+        "extractor_retries": 2,
+        "concurrent_fragment_downloads": 4,
+        "socket_timeout": 15,
         "geo_bypass": True,
         "progress_hooks": [hook],
     }
