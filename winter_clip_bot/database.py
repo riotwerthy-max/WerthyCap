@@ -206,6 +206,19 @@ async def set_unlimited(user_id: int, enabled: bool = True) -> None:
         await db.commit()
 
 
+async def add_bonus_requests(user_id: int, amount: int = 1) -> None:
+    if amount < 1 or amount > 5:
+        raise ValueError("Invalid bonus amount")
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "INSERT INTO users (user_id, free_requests, unlimited, daily_used_date, bonus_requests) "
+            "VALUES (?, 1, 0, NULL, ?) "
+            "ON CONFLICT(user_id) DO UPDATE SET bonus_requests = bonus_requests + excluded.bonus_requests",
+            (user_id, amount),
+        )
+        await db.commit()
+
+
 async def user_count() -> int:
     async with aiosqlite.connect(DB_PATH) as db:
         cursor = await db.execute("SELECT COUNT(*) FROM users")
