@@ -647,9 +647,11 @@ async def render_clip(src: Path, out: Path, m: Moment, mode: str, max_mb: float,
             f"{source_label}scale={w}:{half_h}:force_original_aspect_ratio=decrease,"
             f"pad={w}:{half_h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=15,format=yuv420p[top{suffix}];"
             f"[{bg_index}:v]trim=duration={seconds:.3f},setpts=PTS-STARTPTS,"
-            f"drawbox=x='mod(t*90,iw)':y=0:w=90:h=ih:color=0x5b4bff@0.45:t=fill,"
-            f"drawbox=x='mod(t*90+iw/2,iw)':y=0:w=54:h=ih:color=0x20c8ff@0.30:t=fill,"
-            f"fps=15,format=yuv420p[bottom{suffix}];"
+            f"drawbox=x=0:y='mod(t*30,ih*1.6)-ih*0.3':w=iw:h='ih*0.7':color=0x13dfff@0.85:t=fill,"
+            f"drawbox=x=0:y='mod(ih-t*24,ih*1.6)-ih*0.3':w=iw:h='ih*0.7':color=0xa855f7@0.85:t=fill,"
+            f"drawbox=x='mod(t*24,iw*1.4)-iw*0.2':y=0:w='iw*0.6':h=ih:color=0xff4da6@0.6:t=fill,"
+            f"boxblur=20:1,hue=h='sin(t*0.35)*0.22':s=1.55,"
+            f"eq=brightness=-0.04:contrast=1.08,fps=15,format=yuv420p[bottom{suffix}];"
             f"[top{suffix}][bottom{suffix}]vstack=inputs=2,pad={w}:{h}:0:1[stack{suffix}]"
         )
 
