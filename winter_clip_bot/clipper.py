@@ -645,7 +645,7 @@ async def render_clip(src: Path, out: Path, m: Moment, mode: str, max_mb: float,
     def stack(source_label: str, seconds: float, suffix: str) -> str:
         return (
             f"{source_label}scale={w}:{half_h}:force_original_aspect_ratio=decrease,"
-            f"pad={w}:{half_h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=24,format=yuv420p[top{suffix}];"
+            f"pad={w}:{half_h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=20,format=yuv420p[top{suffix}];"
             f"[{bg_index}:v]trim=duration={seconds:.3f},setpts=PTS-STARTPTS,"
             f"drawbox=x='mod(t*90,iw)':y=0:w=90:h=ih:color=0x5b4bff@0.45:t=fill,"
             f"drawbox=x='mod(t*90+iw/2,iw)':y=0:w=54:h=ih:color=0x20c8ff@0.30:t=fill,"
