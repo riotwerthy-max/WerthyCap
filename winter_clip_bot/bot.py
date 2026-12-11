@@ -248,7 +248,7 @@ async def cmd_start(message: Message, bot: Bot):
         "🦌 +1 запрос за нового приглашённого друга\n"
         "⚙️ Настройки длины и оформления\n"
         "⭐ Вечный безлимит — 100 Telegram Stars\n"
-        "💎 Premium: рекламная видеовставка до 5 секунд в клипах\n"
+        "💎 Premium: рекламное видео целиком вставляется в клипы\n"
         "🎡 Колесо фортуны: шанс получить бонусную нарезку\n\n"
         "<i>Выбирай раздел меню или сразу отправляй видео!</i>",
         reply_markup=main_keyboard(),
@@ -436,9 +436,9 @@ async def cb_gifts(query: CallbackQuery):
 async def cb_premium(query: CallbackQuery):
     user = await database.get_user(query.from_user.id)
     if user["unlimited"] or is_admin(query.from_user.id):
-        await query.message.answer("💎 <b>ТВОЙ PREMIUM</b>\\n\\nОтправь рекламное видео боту. До 5 секунд будут вставляться в середину твоих клипов. Отправь новый ролик, чтобы заменить рекламу.")
+        await query.message.answer("💎 <b>ТВОЙ PREMIUM</b>\\n\\nОтправь рекламное видео боту. Оно целиком будет вставляться в середину твоих клипов. Отправь новый ролик, чтобы заменить рекламу.")
     else:
-        await query.message.answer("💎 <b>PREMIUM</b>\\n\\n• Вечный безлимит на клипы\\n• Собственный рекламный видеоролик до 5 секунд внутри клипов\\n• Можно менять рекламу в любой момент\\n\\nОдна покупка — без ежемесячной оплаты.", reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="⭐ Купить за 100 звёзд", callback_data="buy")]]))
+        await query.message.answer("💎 <b>PREMIUM</b>\\n\\n• Вечный безлимит на клипы\\n• Собственный рекламный видеоролик целиком внутри клипов\\n• Можно менять рекламу в любой момент\\n\\nОдна покупка — без ежемесячной оплаты.", reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="⭐ Купить за 100 звёзд", callback_data="buy")]]))
     await query.answer()
 
 
@@ -890,13 +890,13 @@ async def on_premium_ad_video(message: Message):
     file_id = video.file_id if video else document.file_id
     file_size = (video.file_size if video else document.file_size) or 0
     duration = video.duration if video else None
-    if file_size > 20 * 1024 * 1024 or (duration is not None and duration < 5):
-        await message.answer("Пришли видео не короче 5 секунд и размером до 20 МБ.")
+    if file_size > 20 * 1024 * 1024:
+        await message.answer("Пришли рекламное видео размером до 20 МБ.")
         return
     set_user_setting(message.from_user.id, "ad_video_file_id", file_id)
     await message.answer(
-        "Рекламный ролик сохранён. Теперь первые 5 секунд этого видео будут "
-        "вставляться отдельным фрагментом ровно в середину каждого твоего клипа. "
+        "Рекламный ролик сохранён. Теперь всё видео целиком будет "
+        "вставляться отдельным фрагментом в середину каждого твоего клипа. "
         "Основной клип продолжится после рекламы. Чтобы заменить ролик, отправь новый."
     )
 
