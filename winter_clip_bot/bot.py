@@ -829,7 +829,7 @@ async def process_video(message: Message, url: str, bot: Bot):
             premium_active = bool(user["unlimited"] or is_admin(user_id))
             requested_clips = 10 if premium_active else CLIPS_COUNT
             moments = await clipper.find_moments(
-                info, source, duration, requested_clips,
+                info, source, duration, settings["length"], requested_clips,
                 progress=analysis_progress,
             )
             if not moments:
