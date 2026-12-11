@@ -243,7 +243,7 @@ async def cmd_start(message: Message, bot: Bot):
     await message.answer(
         "❄️ <b>WERTHYCAP · ЗИМНЯЯ ВИДЕОМАСТЕРСКАЯ</b>\n\n"
         "Привет! Я превращаю длинные видео в яркие клипы для TikTok, Shorts и Reels.\n\n"
-        "🎬 <b>Просто отправь ссылку на видео</b> — дальше всё сделаю сам.\n\n"
+        "🎬 <b>Отправь ссылку на видео с Rutube или VK Видео</b> — дальше всё сделаю сам.\n\n"
         "🎁 1 бесплатная нарезка каждый день\n"
         "🦌 +1 запрос за нового приглашённого друга\n"
         "⚙️ Настройки длины и оформления\n"
@@ -316,7 +316,7 @@ async def cmd_stats(message: Message):
 async def cmd_help(message: Message):
     await message.answer(
         "🎬 <b>КАК ПОЛЬЗОВАТЬСЯ WERTHYCAP</b>\n\n"
-        "① Отправь ссылку на открытое видео.\n"
+        "① Отправь общедоступную ссылку с Rutube или VK Видео. YouTube временно не работает.\n"
         "② Дождись обработки — я покажу этапы и прогресс.\n"
         "③ Получи готовые вертикальные клипы и публикуй их!\n\n"
         "🎁 <b>Бесплатные возможности</b>\n"
@@ -401,7 +401,7 @@ async def cb_guide(query: CallbackQuery):
         return
     await query.message.answer(
         "🎬 <b>БЫСТРЫЙ СТАРТ</b>\n\n"
-        "Пришли ссылку на общедоступное видео — я нарежу его на короткие вертикальные ролики.\n\n"
+        "Пришли общедоступную ссылку с Rutube или VK Видео — я нарежу его на короткие вертикальные ролики.\n\n"
         "❄️ Пока идёт обработка, смотри на живой индикатор: он показывает текущий этап.\n"
         "⚙️ Длину и оформление можно поменять в настройках.",
         reply_markup=main_keyboard(),
@@ -438,7 +438,7 @@ async def cb_premium(query: CallbackQuery):
     if user["unlimited"] or is_admin(query.from_user.id):
         await query.message.answer("💎 <b>ТВОЙ PREMIUM</b>\\n\\nОтправь рекламное видео боту. Оно целиком будет вставляться в середину твоих клипов. Отправь новый ролик, чтобы заменить рекламу.")
     else:
-        await query.message.answer("💎 <b>PREMIUM</b>\\n\\n• Вечный безлимит на клипы\\n• Собственный рекламный видеоролик целиком внутри клипов\\n• Можно менять рекламу в любой момент\\n\\nОдна покупка — без ежемесячной оплаты.", reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="⭐ Купить за 100 звёзд", callback_data="buy")]]))
+        await query.message.answer("💎 <b>PREMIUM</b>\\n\\n• Вечный безлимит на клипы\\n• До 10 клипов за одну обработку\n• Личная реклама целиком в середине только твоих клипов\n• Другие пользователи не увидят твою рекламу\\n• Можно менять рекламу в любой момент\\n\\nОдна покупка — без ежемесячной оплаты.", reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="⭐ Купить за 100 звёзд", callback_data="buy")]]))
     await query.answer()
 
 
@@ -776,8 +776,11 @@ async def process_video(message: Message, url: str, bot: Bot):
                     value,
                 )
 
+            user = await database.get_user(user_id)
+            premium_active = bool(user["unlimited"] or is_admin(user_id))
+            requested_clips = 10 if premium_active else CLIPS_COUNT
             moments = await clipper.find_moments(
-                info, source, duration, settings["length"], CLIPS_COUNT,
+                info, source, duration, requested_clips,
                 progress=analysis_progress,
             )
             if not moments:
@@ -871,6 +874,13 @@ async def on_link(message: Message, bot: Bot):
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         await message.answer("Это некорректная ссылка. Пришли полную ссылку, начинающуюся с https://")
         return
+    host = (parsed.hostname or "").lower()
+    if "youtube.com" in host or host == "youtu.be" or host.endswith(".youtube.com"):
+        await message.answer(
+            "⏸ <b>YouTube временно не работает.</b>\\n\\n"
+            "Пожалуйста, отправляй общедоступные ссылки из <b>Rutube</b> или <b>VK Видео</b>."
+        )
+        return
     await process_video(message, url, bot)
 
 
@@ -895,9 +905,9 @@ async def on_premium_ad_video(message: Message):
         return
     set_user_setting(message.from_user.id, "ad_video_file_id", file_id)
     await message.answer(
-        "Рекламный ролик сохранён. Теперь всё видео целиком будет "
-        "вставляться отдельным фрагментом в середину каждого твоего клипа. "
-        "Основной клип продолжится после рекламы. Чтобы заменить ролик, отправь новый."
+        "Твой рекламный ролик сохранён. Он будет вставляться целиком только в твои клипы. Другие пользователи его не увидят. Во время рекламы нижняя залипалка исчезает, после неё исходный клип продолжается. "
+        ""
+        "Чтобы заменить рекламу, отправь новый ролик."
     )
 
 
