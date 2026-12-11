@@ -142,6 +142,7 @@ def user_settings(user_id: int) -> dict:
     return {
         "format": value.get("format", DEFAULT_FORMAT) if value.get("format") in ("blur", "crop") else DEFAULT_FORMAT,
         "length": int(value.get("length", CLIP_SECONDS)) if str(value.get("length", CLIP_SECONDS)).isdigit() else CLIP_SECONDS,
+        "ad_video_file_id": value.get("ad_video_file_id"),
     }
 
 
@@ -172,8 +173,9 @@ def main_keyboard() -> InlineKeyboardMarkup:
          InlineKeyboardButton(text="⚙️ Настройки", callback_data="settings")],
         [InlineKeyboardButton(text="🦌 Позвать друга", callback_data="ref"),
          InlineKeyboardButton(text="⭐ Безлимит", callback_data="buy")],
-        [InlineKeyboardButton(text="🎲 Сюрприз со стикером", callback_data="surprise"),
+        [InlineKeyboardButton(text="🎡 Колесо фортуны", callback_data="fortune"),
          InlineKeyboardButton(text="ℹ️ О боте", callback_data="about")],
+        [InlineKeyboardButton(text="💎 Возможности Premium", callback_data="premium")],
     ])
 
 
@@ -245,8 +247,10 @@ async def cmd_start(message: Message, bot: Bot):
         "🎁 1 бесплатная нарезка каждый день\n"
         "🦌 +1 запрос за нового приглашённого друга\n"
         "⚙️ Настройки длины и оформления\n"
-        "⭐ Вечный безлимит — 100 Telegram Stars\n\n"
-        "<i>Выбирай раздел в меню или сразу отправляй видео!</i>",
+        "⭐ Вечный безлимит — 100 Telegram Stars\n"
+        "💎 Premium: рекламная видеовставка до 5 секунд в клипах\n"
+        "🎡 Колесо фортуны: шанс получить бонусную нарезку\n\n"
+        "<i>Выбирай раздел меню или сразу отправляй видео!</i>",
         reply_markup=main_keyboard(),
     )
 
@@ -426,6 +430,31 @@ async def cb_gifts(query: CallbackQuery):
         reply_markup=main_keyboard(),
     )
     await query.answer()
+
+
+@router.callback_query(F.data == "premium")
+async def cb_premium(query: CallbackQuery):
+    user = await database.get_user(query.from_user.id)
+    if user["unlimited"]:
+        await query.message.answer("💎 <b>ТВОЙ PREMIUM</b>\\n\\nОтправь рекламное видео боту. До 5 секунд будут вставляться в середину твоих клипов. Отправь новый ролик, чтобы заменить рекламу.")
+    else:
+        await query.message.answer("💎 <b>PREMIUM</b>\\n\\n• Вечный безлимит на клипы\\n• Собственный рекламный видеоролик до 5 секунд внутри клипов\\n• Можно менять рекламу в любой момент\\n\\nОдна покупка — без ежемесячной оплаты.", reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="⭐ Купить за 100 звёзд", callback_data="buy")]]))
+    await query.answer()
+
+
+@router.callback_query(F.data == "fortune")
+async def cb_fortune(query: CallbackQuery):
+    if not allowed(query.from_user.id):
+        await query.answer()
+        return
+    symbols = ["🍀", "❄️", "⭐", "🎁", "💎", "7️⃣"]
+    result = [random.choice(symbols) for _ in range(3)]
+    won = result[0] == result[1] == result[2]
+    if won:
+        await database.add_bonus_requests(query.from_user.id, 1)
+    message = "🎉 <b>ДЖЕКПОТ!</b> Начислена дополнительная нарезка." if won else "Не совпало. Три одинаковых символа дают бонусную нарезку!"
+    await query.message.answer("🎡 <b>КОЛЕСО ФОРТУНЫ</b>\\n\\n" + "　".join(result) + "\\n\\n" + message + "\\nШанс выигрыша — 1%.", reply_markup=main_keyboard())
+    await query.answer("Джекпот!" if won else "Попробуй ещё раз")
 
 
 @router.callback_query(F.data == "surprise")
@@ -755,6 +784,16 @@ async def process_video(message: Message, url: str, bot: Bot):
                 raise RuntimeError("Видео скачано, но подходящие фрагменты не найдены.")
 
             title = safe_name(info.get("title") or "video")
+            ad_path = None
+            if (await database.get_user(user_id))["unlimited"] and settings.get("ad_video_file_id"):
+                try:
+                    ad_file = await bot.get_file(settings["ad_video_file_id"])
+                    ad_path = job_dir / "premium_ad.mp4"
+                    await bot.download_file(ad_file.file_path, destination=ad_path)
+                except Exception:
+                    log.exception("Premium ad unavailable; rendering without it")
+                    ad_path = None
+
             # Рендерим, отправляем и удаляем каждый клип сразу — не держим все 5 файлов.
             for index, moment in enumerate(moments, start=1):
                 progress.set(
@@ -764,7 +803,8 @@ async def process_video(message: Message, url: str, bot: Bot):
                 )
                 output = job_dir / f"{title}_{index}.mp4"
                 await clipper.render_clip(
-                    source, output, moment, settings["format"], MAX_FILE_MB
+                    source, output, moment, settings["format"], MAX_FILE_MB,
+                    ad_path=ad_path,
                 )
                 progress.set(
                     "upload",
@@ -832,6 +872,22 @@ async def on_link(message: Message, bot: Bot):
         await message.answer("Это некорректная ссылка. Пришли полную ссылку, начинающуюся с https://")
         return
     await process_video(message, url, bot)
+
+
+@router.message(F.video)
+async def on_premium_ad_video(message: Message):
+    if not message.from_user or not allowed(message.from_user.id):
+        return
+    user = await database.get_user(message.from_user.id)
+    if not user["unlimited"]:
+        await message.answer("Рекламные вставки доступны в Premium. Открой раздел «Возможности Premium».", reply_markup=main_keyboard())
+        return
+    video = message.video
+    if not video or video.duration > 30 or (video.file_size and video.file_size > 20 * 1024 * 1024):
+        await message.answer("Пришли рекламное видео до 30 секунд и размером до 20 МБ. В клип будет вставлено до 5 секунд.")
+        return
+    set_user_setting(message.from_user.id, "ad_video_file_id", video.file_id)
+    await message.answer("Рекламное видео сохранено. До 5 секунд будут вставляться в середину следующих клипов. Для замены отправь другой ролик.")
 
 
 @router.message(F.sticker)
