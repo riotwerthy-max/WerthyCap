@@ -176,6 +176,7 @@ def main_keyboard() -> InlineKeyboardMarkup:
         [InlineKeyboardButton(text="🎡 Колесо фортуны", callback_data="fortune"),
          InlineKeyboardButton(text="ℹ️ О боте", callback_data="about")],
         [InlineKeyboardButton(text="💎 Возможности Premium", callback_data="premium")],
+        [InlineKeyboardButton(text="📢 Наш канал с видео", url="https://t.me/WerthyCapVideos")],
     ])
 
 
@@ -190,7 +191,7 @@ def settings_keyboard(user_id: int) -> InlineKeyboardMarkup:
          InlineKeyboardButton(text=f"30 сек{' ✓' if s['length'] == 30 else ''}", callback_data="length:30"),
          InlineKeyboardButton(text=f"45 сек{' ✓' if s['length'] == 45 else ''}", callback_data="length:45"),
          InlineKeyboardButton(text=f"60 сек{' ✓' if s['length'] == 60 else ''}", callback_data="length:60")],
-        [InlineKeyboardButton(text="Назад", callback_data="home")],
+        [InlineKeyboardButton(text="⬅️ Назад в меню", callback_data="home")],
     ])
 
 
@@ -439,10 +440,17 @@ async def cb_gifts(query: CallbackQuery):
 async def cb_premium(query: CallbackQuery):
     user = await database.get_user(query.from_user.id)
     if user["unlimited"] or is_admin(query.from_user.id):
-        await query.message.answer("💎 <b>ТВОЙ PREMIUM</b>\n\nОтправь своё рекламное видео. Оно будет вставляться только в твои клипы. Другие пользователи его не увидят. Отправь новый ролик, чтобы заменить рекламу.")
+        await query.message.answer("💎 <b>ТВОЙ PREMIUM</b>\n\nОтправь своё рекламное видео. Оно будет вставляться только в твои клипы. Другие пользователи его не увидят. Отправь новый ролик, чтобы заменить рекламу.", reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🏠 В главное меню", callback_data="home")]]))
     else:
-        await query.message.answer("💎 <b>PREMIUM</b>\n\n• Вечный безлимит на клипы\n• До 10 клипов за одну обработку\n• Личная реклама целиком в середине только твоих клипов\n• Другие пользователи не увидят твою рекламу\n• Замена рекламного ролика в любой момент\n• Длина клипа до 60 секунд\n• Выбор оформления: размытый фон или кадрирование\n\nОдна покупка — без ежемесячной оплаты.", reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="⭐ Купить за 100 звёзд", callback_data="buy")]]))
+        await query.message.answer("💎 <b>PREMIUM</b>\n\n• Вечный безлимит на клипы\n• До 10 клипов за одну обработку\n• Личная реклама целиком в середине только твоих клипов\n• Другие пользователи не увидят твою рекламу\n• Замена рекламного ролика в любой момент\n• Длина клипа до 60 секунд\n• Выбор оформления: размытый фон или кадрирование\n\nОдна покупка — без ежемесячной оплаты.", reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="⭐ Купить за 100 звёзд", callback_data="buy")],[InlineKeyboardButton(text="🏠 В главное меню", callback_data="home")]]))
     await query.answer()
+
+
+def fortune_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🎡 Крутить ещё раз", callback_data="fortune")],
+        [InlineKeyboardButton(text="🏠 В главное меню", callback_data="home")],
+    ])
 
 
 @router.callback_query(F.data == "fortune")
@@ -450,14 +458,48 @@ async def cb_fortune(query: CallbackQuery):
     if not allowed(query.from_user.id):
         await query.answer()
         return
-    symbols = ["🍀", "❄️", "⭐", "🎁", "💎", "7️⃣"]
-    result = [random.choice(symbols) for _ in range(3)]
-    won = result[0] == result[1] == result[2]
+    symbols = ["🍀", "❄️", "⭐", "🎁", "💎", "7️⃣", "🔥", "🪙"]
+    won = random.randrange(216) == 0
+    result = ["7️⃣", "7️⃣", "7️⃣"] if won else [random.choice(symbols) for _ in range(3)]
+    spin_message = await query.message.answer(
+        "🎡 <b>КОЛЕСО ФОРТУНЫ WERTHYCAP</b>\n\n"
+        "✨ <b>Запускаю барабан удачи…</b>\n"
+        "🎰　❄️　🍀　⭐\n\n"
+        "Лови момент — сейчас остановится!"
+    )
+    await query.answer("Колесо крутится!")
+    for frame in range(12):
+        reel = [random.choice(symbols) for _ in range(3)]
+        if frame >= 9:
+            reel[2] = result[2]
+        if frame >= 10:
+            reel[1] = result[1]
+        if frame >= 11:
+            reel[0] = result[0]
+        try:
+            await spin_message.edit_text(
+                "🎡 <b>КОЛЕСО ФОРТУНЫ WERTHYCAP</b>\n\n"
+                f"🎰　{'　'.join(reel)}\n\n"
+                f"{'✨ Крутится…' if frame < 11 else '🔔 Барабан остановился!'}"
+            )
+        except Exception:
+            pass
+        await asyncio.sleep(0.35)
     if won:
         await database.add_bonus_requests(query.from_user.id, 1)
-    message = "🎉 <b>ДЖЕКПОТ!</b> Начислена дополнительная нарезка." if won else "Не совпало. Три одинаковых символа дают бонусную нарезку!"
-    await query.message.answer("🎡 <b>КОЛЕСО ФОРТУНЫ</b>\\n\\n" + "　".join(result) + "\\n\\n" + message + "\\nШанс выигрыша — около 0,5%.", reply_markup=main_keyboard())
-    await query.answer("Джекпот!" if won else "Попробуй ещё раз")
+        final_text = (
+            "🎡 <b>КОЛЕСО ФОРТУНЫ WERTHYCAP</b>\n\n"
+            "🎰　7️⃣　7️⃣　7️⃣\n\n"
+            "🎉 <b>ДЖЕКПОТ!</b> Тебе начислена 1 бонусная нарезка!"
+        )
+    else:
+        final_text = (
+            "🎡 <b>КОЛЕСО ФОРТУНЫ WERTHYCAP</b>\n\n"
+            f"🎰　{'　'.join(result)}\n\n"
+            "Почти повезло! Три одинаковых символа дают бонусную нарезку.\n"
+            "🍀 Попробуй ещё раз!"
+        )
+    await spin_message.edit_text(final_text, reply_markup=fortune_keyboard())
 
 
 @router.callback_query(F.data == "surprise")
@@ -544,7 +586,7 @@ async def cb_length(query: CallbackQuery):
 
 @router.callback_query(F.data == "home")
 async def cb_home(query: CallbackQuery):
-    await query.message.answer("Главное меню:", reply_markup=main_keyboard())
+    await query.message.answer("🏠 <b>ГЛАВНОЕ МЕНЮ</b>\n\nВыбери, что хочешь сделать:", reply_markup=main_keyboard())
     await query.answer()
 
 
@@ -651,7 +693,7 @@ class WinterProgress:
             progress = self.animated_bar()
 
         card = self.FUN_CARDS[(self.tip_index // 3) % len(self.FUN_CARDS)]
-        spinner = ("◐", "◓", "◑", "◒")[self.tip_index % 4]
+        spinner = ("🎬", "🍿", "✨", "🎞️", "🚀", "🎥", "🌟", "✂️")[self.tip_index % 8]
         return (
             "❄️ <b>WERTHYCAP · LIVE STUDIO</b> ❄️\n"
             "━━━━━━━━━━━━━━━━━━\n"
@@ -662,7 +704,8 @@ class WinterProgress:
             f"<i>{html.escape(self.detail)}</i>\n"
             "━━━━━━━━━━━━━━━━━━\n"
             f"🎮 <b>ПОКА ТЫ ЖДЁШЬ</b>\n{card}\n\n"
-            "☕ Можешь не закрывать чат — я сам пришлю клипы сюда!"
+            "☕ Можешь не закрывать чат — я сам пришлю клипы сюда!\n"
+            '<a href="https://t.me/WerthyCapVideos">📢 Смотреть готовые видео в WerthyCapVideos</a>'
         )
 
     def set(self, stage: str, detail: str = "", percent: float | None = None):
@@ -729,9 +772,10 @@ async def process_video(message: Message, url: str, bot: Bot):
 
     status = await message.answer(
         "❄️☃️ <b>WINTER CLIP BOT</b> ☃️❄️\n\n"
-        "🛷 Запрягаю санки и готовлюсь скачать видео…\n\n"
+        "🛷 Запускаю видеомастерскую и готовлю монтаж…\n\n"
         "⬜⬜⬜⬜⬜⬜⬜⬜⬜⬜  0%\n"
-        "<i>Сейчас начнётся магия!</i>"
+        "<i>Сейчас начнётся магия!</i>\n"
+        '<a href="https://t.me/WerthyCapVideos">📢 Наш канал с готовыми видео</a>'
     )
     progress = WinterProgress(status)
     await progress.start()
@@ -822,7 +866,8 @@ async def process_video(message: Message, url: str, bot: Bot):
                     caption=(
                         f"🎁 <b>Зимний клип {index}/{len(moments)}</b>\n"
                         f"⏱ {fmt_time(moment.start)} – {fmt_time(moment.end)}\n"
-                        "❄️ Готов к TikTok / Shorts / Reels!"
+                        '❄️ Готов к TikTok / Shorts / Reels!\n'
+                        '<a href="https://t.me/WerthyCapVideos">📢 Больше видео — в нашей группе</a>'
                     ),
                     supports_streaming=True,
                     request_timeout=900,
@@ -837,7 +882,8 @@ async def process_video(message: Message, url: str, bot: Bot):
             await progress.stop(
                 f"🎉 <b>Готово! Все {len(moments)} клипов отправлены!</b>\n\n"
                 "☃️ Сохраняй, публикуй и собирай просмотры!\n"
-                "🎄 Хорошего настроения и залётов в рекомендации!"
+                "🎄 Хорошего настроения и залётов в рекомендации!\n\n"
+                '<a href="https://t.me/WerthyCapVideos">📢 Подписывайся на WerthyCapVideos</a>'
             )
             await send_winter_sticker(bot, message.chat.id, "happy")
 
