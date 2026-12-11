@@ -18,6 +18,7 @@ import logging
 import os
 import re
 import shutil
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
@@ -116,11 +117,11 @@ def _ytdlp_once(url: str, workdir: Path, proxy: Optional[str], clients, cookies:
         # Не отключаем Deno: yt-dlp использует его для JS challenge solver.
         "cachedir": False,
         "noprogress": True,
-        "retries": 1,
-        "fragment_retries": 2,
-        "extractor_retries": 1,
+        "retries": 0,
+        "fragment_retries": 1,
+        "extractor_retries": 0,
         "concurrent_fragment_downloads": 4,
-        "socket_timeout": 10,
+        "socket_timeout": 7,
         "geo_bypass": True,
         "progress_hooks": [hook],
     }
@@ -136,7 +137,9 @@ def _ytdlp_once(url: str, workdir: Path, proxy: Optional[str], clients, cookies:
 
     with yt_dlp.YoutubeDL(opts) as ydl:
         progress(0.0, "prepare")
+        extract_started = time.perf_counter()
         info = ydl.extract_info(url, download=False)
+        log.info("Получение метаданных заняло %.1f сек.", time.perf_counter() - extract_started)
         if info.get("_type") == "playlist":
             entries = [e for e in (info.get("entries") or []) if e]
             if not entries:
@@ -148,6 +151,7 @@ def _ytdlp_once(url: str, workdir: Path, proxy: Optional[str], clients, cookies:
         if max_duration and dur and dur > max_duration:
             raise DownloadError(f"Видео слишком длинное ({fmt_time(dur)}). Лимит: {fmt_time(max_duration)}.")
         progress(0.0, "download")
+        download_started = time.perf_counter()
         info = ydl.process_ie_result(info, download=True)
 
     files = [Path(p) for p in glob.glob(str(workdir / "source.*"))
@@ -155,6 +159,8 @@ def _ytdlp_once(url: str, workdir: Path, proxy: Optional[str], clients, cookies:
     if not files:
         raise DownloadError("Файл не скачался 🥶")
     files.sort(key=lambda p: p.stat().st_size, reverse=True)
+    log.info("Скачивание завершено за %.1f сек.; файл %.1f МБ.",
+             time.perf_counter() - download_started, files[0].stat().st_size / 1024 / 1024)
     return info, files[0]
 
 
@@ -200,8 +206,15 @@ async def download_video(url: str, workdir: Path, *, proxies: list[Optional[str]
     proxy_payment_failed = False
 
     loop = asyncio.get_running_loop()
+    # Для Rutube/VK/Dzen сначала пробуем прямой маршрут; прокси остаются резервом.
+    # Для YouTube сохраняем прокси-приоритет, так как прямой доступ часто блокируется.
+    candidates = list(proxies)
+    if not is_youtube and None not in candidates:
+        candidates.append(None)
+    if not is_youtube:
+        candidates.sort(key=lambda candidate: candidate is not None)
     active_proxies = []
-    for candidate in proxies:
+    for candidate in candidates:
         route_key = _proxy_route_key(candidate, url)
         if route_key and _PROXY_COOLDOWNS.get(route_key, 0.0) > loop.time():
             log.info("Пропускаю временно медленный прокси для этого сайта")
@@ -210,7 +223,7 @@ async def download_video(url: str, workdir: Path, *, proxies: list[Optional[str]
 
     for proxy_index, proxy in enumerate(active_proxies, 1):
         progress(0.0, "connect")
-        log.info("Источник подключения %d/%d: %s", proxy_index, len(proxies),
+        log.info("Источник подключения %d/%d: %s", proxy_index, len(active_proxies),
                  "прокси" if proxy else "напрямую")
         for client_index, clients in enumerate(client_sets, 1):
             for pattern in glob.glob(str(workdir / "source.*")):
@@ -358,8 +371,9 @@ def moments_from_heatmap(heatmap: list[dict], duration: float, length: float, co
     return out
 
 
-async def audio_energy(path: Path, rate: int = 2000, *, progress: Optional[Callable[[float, str], None]] = None, duration: float = 0.0) -> np.ndarray:
+async def audio_energy(path: Path, rate: int = 1000, *, progress: Optional[Callable[[float, str], None]] = None, duration: float = 0.0) -> np.ndarray:
     """Громкость по секундам потоково, без загрузки всей аудиодорожки в RAM."""
+    analysis_started = time.perf_counter()
     proc = await asyncio.create_subprocess_exec(
         FFMPEG, "-nostdin", "-v", "error", "-threads", "1", "-i", str(path), "-vn", "-ac", "1",
         "-ar", str(rate), "-f", "s16le", "pipe:1",
@@ -407,6 +421,8 @@ async def audio_energy(path: Path, rate: int = 2000, *, progress: Optional[Calla
     err = await stderr_task
     if proc.returncode != 0:
         log.warning("ffmpeg audio analysis returned %s: %s", proc.returncode, err.decode("utf-8", "ignore")[-300:])
+    log.info("Анализ аудио завершён за %.1f сек. (%.0f секунд исходника).",
+             time.perf_counter() - analysis_started, duration)
     return np.asarray(levels, dtype=np.float32)
 
 
@@ -610,6 +626,7 @@ async def render_clip(src: Path, out: Path, m: Moment, mode: str, max_mb: float,
     """Исходное видео сверху, бесплатная анимированная залипалка снизу.
     Личная реклама Premium вставляется отдельным полноэкранным фрагментом.
     """
+    render_started = time.perf_counter()
     dur = m.duration
     insert_at = dur / 2 if ad_path and ad_path.is_file() else None
     has_source_audio = await _has_audio(src)
@@ -632,7 +649,7 @@ async def render_clip(src: Path, out: Path, m: Moment, mode: str, max_mb: float,
             f"[{bg_index}:v]trim=duration={seconds:.3f},setpts=PTS-STARTPTS,"
             f"drawbox=x='mod(t*90,iw)':y=0:w=90:h=ih:color=0x5b4bff@0.45:t=fill,"
             f"drawbox=x='mod(t*90+iw/2,iw)':y=0:w=54:h=ih:color=0x20c8ff@0.30:t=fill,"
-            f"fps=24,format=yuv420p[bottom{suffix}];"
+            f"fps=20,format=yuv420p[bottom{suffix}];"
             f"[top{suffix}][bottom{suffix}]vstack=inputs=2,pad={w}:{h}:0:1[stack{suffix}]"
         )
 
@@ -652,7 +669,7 @@ async def render_clip(src: Path, out: Path, m: Moment, mode: str, max_mb: float,
             stack("[srca]", after, "after"),
             f"[{ad_index}:v]trim=duration={ad_duration:.3f},setpts=PTS-STARTPTS,"
             f"scale={w}:{h}:force_original_aspect_ratio=decrease,"
-            f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=24,format=yuv420p[vad]"
+            f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=20,format=yuv420p[vad]"
         ]
         if has_source_audio:
             parts.append(
@@ -683,7 +700,7 @@ async def render_clip(src: Path, out: Path, m: Moment, mode: str, max_mb: float,
     base = inputs + [
         "-filter_complex", graph, "-map", video_map, "-map", audio_map,
         "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1",
-        "-profile:v", "baseline", "-r", "24", "-pix_fmt", "yuv420p",
+        "-profile:v", "baseline", "-r", "20", "-pix_fmt", "yuv420p",
         "-c:a", "aac", "-b:a", "96k", "-ac", "2", "-ar", "44100",
         "-movflags", "+faststart",
     ]
@@ -694,6 +711,8 @@ async def render_clip(src: Path, out: Path, m: Moment, mode: str, max_mb: float,
         kbps = max(300, int(budget_kbps * max_mb / size_mb * 0.85))
         await _run_ffmpeg(base + ["-b:v", f"{kbps}k", "-maxrate", f"{kbps}k",
                                   "-bufsize", f"{kbps}k", str(out)])
+    log.info("Рендер клипа завершён за %.1f сек.; файл %.1f МБ.",
+             time.perf_counter() - render_started, out.stat().st_size / 1024 / 1024)
     return out
 
 # ----------------------------------------------------------------------------
