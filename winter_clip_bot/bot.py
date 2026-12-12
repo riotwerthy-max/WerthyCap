@@ -164,7 +164,6 @@ def user_settings(user_id: int) -> dict:
     return {
         "format": value.get("format", DEFAULT_FORMAT) if value.get("format") in ("blur", "crop") else DEFAULT_FORMAT,
         "length": int(value.get("length", CLIP_SECONDS)) if str(value.get("length", CLIP_SECONDS)).isdigit() else CLIP_SECONDS,
-        "ad_video_file_id": value.get("ad_video_file_id"),
     }
 
 
@@ -266,13 +265,13 @@ async def cmd_start(message: Message, bot: Bot):
     await message.answer(
         "❄️ <b>WERTHYCAP · ЗИМНЯЯ ВИДЕОМАСТЕРСКАЯ</b>\n\n"
         "Привет! Я превращаю длинные видео в яркие клипы для TikTok, Shorts и Reels.\n\n"
-        "🎬 <b>Отправь ссылку на видео с Rutube или VK Видео</b> — дальше всё сделаю сам.\n\n"
+        "🎬 <b>Отправь ссылку на YouTube, Rutube или VK Видео</b> — дальше всё сделаю сам.\n\n"
         "🎁 1 бесплатная нарезка каждый день\n"
-        "🌀 Бесплатная залипалка в нижней половине клипа\n"
+        "🎞️ Чистые клипы без рекламных вставок и залипалок\n"
+        "📱 Full HD 1080×1920, 30 кадров/сек\n"
         "🦌 +1 запрос за нового приглашённого друга\n"
         "⚙️ Настройки длины и оформления\n"
         "⭐ Вечный безлимит — 100 Telegram Stars\n"
-        "💎 Premium: рекламное видео целиком вставляется в клипы\n"
         "🎡 Колесо фортуны: шанс получить бонусную нарезку\n\n"
         "<i>Выбирай раздел меню или сразу отправляй видео!</i>",
         reply_markup=main_keyboard(),
@@ -340,15 +339,15 @@ async def cmd_stats(message: Message):
 async def cmd_help(message: Message):
     await message.answer(
         "🎬 <b>КАК ПОЛЬЗОВАТЬСЯ WERTHYCAP</b>\n\n"
-        "① Отправь общедоступную ссылку с Rutube или VK Видео. YouTube временно не работает.\n"
+        "① Отправь общедоступную ссылку с YouTube, Rutube или VK Видео.\n"
         "② Дождись обработки — я покажу этапы и прогресс.\n"
-        "③ Получи готовые вертикальные клипы и публикуй их!\n\n"
+        "③ Получи вертикальные клипы Full HD 1080×1920, 30 fps.\n\n"
         "🎁 <b>Бесплатные возможности</b>\n"
         "• 1 бесплатная нарезка каждый день\n"
-        "• Залипалка в нижней половине каждого клипа\n"
+        "• Чистые клипы без рекламных вставок и залипалок\n"
         "• +1 бонус за каждого нового приглашённого друга\n"
         "• Настройка длины и оформления клипов\n"
-        "• Поддержка Rutube и VK Видео; YouTube временно недоступен\n\n"
+        "• Поддержка YouTube, Rutube и VK Видео\n\n"
         "Выбирай нужный раздел в меню ниже.",
         reply_markup=main_keyboard(),
     )
@@ -427,7 +426,7 @@ async def cb_guide(query: CallbackQuery):
         return
     await query.message.answer(
         "🎬 <b>БЫСТРЫЙ СТАРТ</b>\n\n"
-        "Пришли общедоступную ссылку с Rutube или VK Видео — я нарежу его на короткие вертикальные ролики.\n\n"
+        "Пришли общедоступную ссылку с YouTube, Rutube или VK Видео — я нарежу её на короткие вертикальные ролики.\n\n"
         "❄️ Пока идёт обработка, смотри на живой индикатор: он показывает текущий этап.\n"
         "⚙️ Длину и оформление можно поменять в настройках.",
         reply_markup=main_keyboard(),
@@ -462,9 +461,9 @@ async def cb_gifts(query: CallbackQuery):
 async def cb_premium(query: CallbackQuery):
     user = await database.get_user(query.from_user.id)
     if user["unlimited"] or is_admin(query.from_user.id):
-        await query.message.answer("💎 <b>ТВОЙ PREMIUM</b>\n\nОтправь своё рекламное видео. Оно будет вставляться только в твои клипы. Другие пользователи его не увидят. Отправь новый ролик, чтобы заменить рекламу.", reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🏠 В главное меню", callback_data="home")]]))
+        await query.message.answer("💎 <b>ТВОЙ PREMIUM</b>\n\nУ тебя активен вечный безлимит: до 10 клипов за одну обработку. Все клипы идут непрерывно, без рекламных вставок.", reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🏠 В главное меню", callback_data="home")]]))
     else:
-        await query.message.answer("💎 <b>PREMIUM</b>\n\n• Вечный безлимит на клипы\n• До 10 клипов за одну обработку\n• Личная реклама целиком в середине только твоих клипов\n• Другие пользователи не увидят твою рекламу\n• Замена рекламного ролика в любой момент\n• Длина клипа до 60 секунд\n• Выбор оформления: размытый фон или кадрирование\n\nОдна покупка — без ежемесячной оплаты.", reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="⭐ Купить за 100 звёзд", callback_data="buy")],[InlineKeyboardButton(text="🏠 В главное меню", callback_data="home")]]))
+        await query.message.answer("💎 <b>PREMIUM</b>\n\n• Вечный безлимит на клипы\n• До 10 клипов за одну обработку\n• Длина клипа до 60 секунд\n• Full HD 1080×1920, 30 кадров/сек\n• Чистый монтаж без рекламных вставок\n• Выбор оформления: размытый фон или кадрирование\n\nОдна покупка — без ежемесячной оплаты.", reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="⭐ Купить за 100 звёзд", callback_data="buy")],[InlineKeyboardButton(text="🏠 В главное меню", callback_data="home")]]))
     await query.answer()
 
 
@@ -869,16 +868,6 @@ async def process_video(message: Message, url: str, bot: Bot):
                 raise RuntimeError("Видео скачано, но подходящие фрагменты не найдены.")
 
             title = safe_name(info.get("title") or "video")
-            ad_path = None
-            if ((await database.get_user(user_id))["unlimited"] or is_admin(user_id)) and settings.get("ad_video_file_id"):
-                try:
-                    ad_file = await bot.get_file(settings["ad_video_file_id"])
-                    ad_path = job_dir / "premium_ad.mp4"
-                    await bot.download_file(ad_file.file_path, destination=ad_path)
-                except Exception:
-                    log.exception("Premium ad unavailable; rendering without it")
-                    ad_path = None
-
             # Рендерим, отправляем и удаляем каждый клип сразу — не держим все 5 файлов.
             for index, moment in enumerate(moments, start=1):
                 progress.set(
@@ -889,7 +878,6 @@ async def process_video(message: Message, url: str, bot: Bot):
                 output = job_dir / f"{title}_{index}.mp4"
                 await clipper.render_clip(
                     source, output, moment, settings["format"], MAX_FILE_MB,
-                    ad_path=ad_path,
                 )
                 progress.set(
                     "upload",
@@ -954,19 +942,13 @@ async def on_link(message: Message, bot: Bot):
         return
     url = extract_url(message.text or message.caption or "")
     if not url:
-        await message.answer("Пришли ссылку на видео, и я подготовлю клипы.")
+        await message.answer("Пришли ссылку на YouTube, Rutube или VK Видео, и я подготовлю клипы.")
         return
     parsed = urlparse(url)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         await message.answer("Это некорректная ссылка. Пришли полную ссылку, начинающуюся с https://")
         return
     host = (parsed.hostname or "").lower()
-    if "youtube.com" in host or host == "youtu.be" or host.endswith(".youtube.com"):
-        await message.answer(
-            "⏸ <b>YouTube временно не работает.</b>\n\n"
-            "Пожалуйста, отправляй общедоступные ссылки из <b>Rutube</b> или <b>VK Видео</b>."
-        )
-        return
     PENDING_LINKS[message.from_user.id] = url
     await message.answer(
         "🔒 <b>Перед скачиванием подпишись на нашу группу.</b>\n\n"
@@ -974,33 +956,6 @@ async def on_link(message: Message, bot: Bot):
         reply_markup=subscription_keyboard(),
     )
     return
-
-
-@router.message(F.video | (F.document & F.document.mime_type.startswith("video/")))
-async def on_premium_ad_video(message: Message):
-    if not message.from_user or not allowed(message.from_user.id):
-        return
-    user = await database.get_user(message.from_user.id)
-    if not (user["unlimited"] or is_admin(message.from_user.id)):
-        await message.answer(
-            "Рекламные вставки доступны в Premium. Открой раздел «Возможности Premium».",
-            reply_markup=main_keyboard(),
-        )
-        return
-    video = message.video
-    document = message.document
-    file_id = video.file_id if video else document.file_id
-    file_size = (video.file_size if video else document.file_size) or 0
-    duration = video.duration if video else None
-    if file_size > 20 * 1024 * 1024:
-        await message.answer("Пришли рекламное видео размером до 20 МБ.")
-        return
-    set_user_setting(message.from_user.id, "ad_video_file_id", file_id)
-    await message.answer(
-        "Твой рекламный ролик сохранён. Он будет вставляться целиком только в твои клипы. Другие пользователи его не увидят. Во время рекламы нижняя залипалка исчезает, после неё исходный клип продолжается. "
-        ""
-        "Чтобы заменить рекламу, отправь новый ролик."
-    )
 
 
 @router.message(F.sticker)
