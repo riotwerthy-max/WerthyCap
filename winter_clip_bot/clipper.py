@@ -33,11 +33,11 @@ FFMPEG = os.getenv("FFMPEG_BIN", "ffmpeg")
 # Размеры выходного видео для разных режимов
 FORMATS = {
     # 9:16, вся картинка 16:9 по центру + размытый фон сверху/снизу (ничего не обрезается)
-    "blur": (360, 640),
+    "blur": (1080, 1920),
     # 9:16 на весь экран, центр кадра обрезается по бокам
-    "crop": (360, 640),
+    "crop": (1080, 1920),
     # классический горизонтальный 16:9
-    "wide": (640, 360),
+    "wide": (1920, 1080),
 }
 
 
@@ -106,8 +106,9 @@ def _ytdlp_once(url: str, workdir: Path, proxy: Optional[str], clients, cookies:
             progress(1.0, "download")
 
     opts = {
-        "format": "best[height<=360]/bestvideo[height<=360]+bestaudio/best[height<=480]/best",
-        "format_sort": ["res:360", "vcodec:h264", "acodec:aac"],
+        # Берём максимальное доступное качество до Full HD; не скачиваем 360p.
+        "format": "bestvideo[height<=1080]+bestaudio/best[height<=1080]/best",
+        "format_sort": ["res:1080", "vcodec:h264", "acodec:aac"],
         "merge_output_format": "mp4",
         "outtmpl": str(workdir / "source.%(ext)s"),
         "noplaylist": True,
@@ -523,7 +524,7 @@ def _filter(mode: str) -> str:
 
 async def _run_ffmpeg(args: list[str]) -> None:
     proc = await asyncio.create_subprocess_exec(
-        FFMPEG, "-nostdin", "-threads", "1", "-filter_threads", "1", "-filter_complex_threads", "1", *args, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
+        FFMPEG, "-nostdin", "-filter_threads", "2", "-filter_complex_threads", "2", *args, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
     _, err = await proc.communicate()
     if proc.returncode != 0:
         raise RuntimeError("ffmpeg: " + err.decode("utf-8", "ignore")[-800:])
@@ -623,99 +624,86 @@ async def _transcribe_clip(src: Path, moment: Moment, work_dir: Path,
 
 async def render_clip(src: Path, out: Path, m: Moment, mode: str, max_mb: float,
                       ad_path: Optional[Path] = None) -> Path:
-    """Исходное видео сверху, бесплатная анимированная залипалка снизу.
-    Личная реклама Premium вставляется отдельным полноэкранным фрагментом.
+    """Рендерит чистый вертикальный клип Full HD без рекламных вставок и анимации-залипалки.
+
+    ad_path оставлен в сигнатуре для совместимости со старой версией bot.py,
+    но намеренно не используется: исходный клип идёт непрерывно от начала до конца.
     """
     render_started = time.perf_counter()
-    dur = m.duration
-    insert_at = dur / 2 if ad_path and ad_path.is_file() else None
-    has_source_audio = await _has_audio(src)
-    has_ad_audio = bool(ad_path and ad_path.is_file() and await _has_audio(ad_path))
-    w, h = FORMATS[mode]
-    half_h = (h // 2) & ~1
-    inputs = ["-y", "-hide_banner", "-ss", f"{m.start:.3f}", "-t", f"{dur:.3f}",
-              "-threads", "1", "-i", str(src)]
-    ad_index = None
-    if insert_at is not None:
-        ad_index = 1
-        inputs += ["-i", str(ad_path)]
-    bg_index = 2 if ad_index is not None else 1
-    inputs += ["-f", "lavfi", "-i", f"color=c=0x10152e:s={w}x{half_h}:r=12"]
+    dur = max(0.1, m.duration)
+    w, h = FORMATS.get(mode, FORMATS["blur"])
 
-    def stack(source_label: str, seconds: float, suffix: str) -> str:
-        return (
-            f"{source_label}scale={w}:{half_h}:force_original_aspect_ratio=decrease,"
-            f"pad={w}:{half_h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=12,format=yuv420p[top{suffix}];"
-            f"[{bg_index}:v]trim=duration={seconds:.3f},setpts=PTS-STARTPTS,"
-            f"drawbox=x=0:y='mod(t*30,ih*1.6)-ih*0.3':w=iw:h='ih*0.7':color=0x13dfff@0.85:t=fill,"
-            f"drawbox=x=0:y='mod(ih-t*24,ih*1.6)-ih*0.3':w=iw:h='ih*0.7':color=0xa855f7@0.85:t=fill,"
-            f"drawbox=x='mod(t*24,iw*1.4)-iw*0.2':y=0:w='iw*0.6':h=ih:color=0xff4da6@0.6:t=fill,"
-            f"boxblur=20:1,hue=h='sin(t*0.35)*0.22':s=1.55,"
-            f"eq=brightness=-0.04:contrast=1.08,fps=12,format=yuv420p[bottom{suffix}];"
-            f"[top{suffix}][bottom{suffix}]vstack=inputs=2,pad={w}:{h}:0:1[stack{suffix}]"
+    # Расчёт битрейта заранее позволяет обойтись одним проходом кодирования.
+    # Оставляем запас под AAC и контейнер, чтобы файл помещался в лимит Telegram.
+    budget_kbps = int((max_mb * 0.90 * 8192 / dur) - 160)
+    budget_kbps = max(700, min(14000, budget_kbps))
+
+    inputs = [
+        "-y", "-hide_banner", "-nostdin",
+        "-ss", f"{m.start:.3f}", "-t", f"{dur:.3f}",
+        "-i", str(src),
+    ]
+
+    if mode == "crop":
+        graph = (
+            f"[0:v]scale={w}:{h}:force_original_aspect_ratio=increase,"
+            f"crop={w}:{h},setsar=1,fps=30,format=yuv420p[v]"
+        )
+    elif mode == "wide":
+        graph = (
+            f"[0:v]scale={w}:{h}:force_original_aspect_ratio=decrease,"
+            f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p[v]"
+        )
+    else:
+        # Размытый фон заполняет весь кадр; оригинальное видео целиком остаётся
+        # по центру. Никаких искусственных нижних панелей, заставок или вставок.
+        graph = (
+            "[0:v]split=2[bg][fg];"
+            f"[bg]scale={w}:{h}:force_original_aspect_ratio=increase,"
+            f"crop={w}:{h},boxblur=20:2,eq=brightness=-0.10:contrast=1.04[background];"
+            f"[fg]scale={w}:{h}:force_original_aspect_ratio=decrease,"
+            "setsar=1[foreground];"
+            "[background][foreground]overlay=(W-w)/2:(H-h)/2,"
+            "setsar=1,fps=30,format=yuv420p[v]"
         )
 
-    if insert_at is None:
-        graph = stack("[0:v]", dur, "main")
-        video_map, audio_map, output_duration = "[stackmain]", "0:a:0?", dur
-    else:
-        ad_duration = await probe_duration(ad_path)
-        if ad_duration <= 0:
-            raise RuntimeError("Не удалось определить длительность рекламного видео.")
-        before, after = max(0.1, insert_at), max(0.1, dur - insert_at)
-        parts = [
-            f"[0:v]split=2[srcbefore][srcafter];"
-            f"[srcbefore]trim=duration={before:.3f},setpts=PTS-STARTPTS[srcb];"
-            f"[srcafter]trim=start={insert_at:.3f}:duration={after:.3f},setpts=PTS-STARTPTS[srca]",
-            stack("[srcb]", before, "before"),
-            stack("[srca]", after, "after"),
-            f"[{ad_index}:v]trim=duration={ad_duration:.3f},setpts=PTS-STARTPTS,"
-            f"scale={w}:{h}:force_original_aspect_ratio=decrease,"
-            f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=12,format=yuv420p[vad]"
-        ]
-        if has_source_audio:
-            parts.append(
-                f"[0:a]asplit=2[amainbefore][amainafter];"
-                f"[amainbefore]atrim=duration={before:.3f},asetpts=PTS-STARTPTS,"
-                "aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo[abefore];"
-                f"[amainafter]atrim=start={insert_at:.3f}:duration={after:.3f},"
-                "asetpts=PTS-STARTPTS,aresample=44100,"
-                "aformat=sample_fmts=fltp:channel_layouts=stereo[aafter]"
-            )
-        else:
-            parts.append(
-                f"anullsrc=r=44100:cl=stereo,atrim=duration={before:.3f}[abefore];"
-                f"anullsrc=r=44100:cl=stereo,atrim=duration={after:.3f}[aafter]"
-            )
-        if has_ad_audio:
-            parts.append(
-                f"[{ad_index}:a]atrim=duration={ad_duration:.3f},asetpts=PTS-STARTPTS,"
-                "aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo[aad]"
-            )
-        else:
-            parts.append(f"anullsrc=r=44100:cl=stereo,atrim=duration={ad_duration:.3f}[aad]")
-        parts.append("[stackbefore][abefore][vad][aad][stackafter][aafter]concat=n=3:v=1:a=1[vout][aout]")
-        graph = ";".join(parts)
-        video_map, audio_map, output_duration = "[vout]", "[aout]", dur + ad_duration
-
-    budget_kbps = int(min(8000, max(500, (max_mb * 0.92 * 8 * 1024) / output_duration - 160)))
-    base = inputs + [
-        "-filter_complex", graph, "-map", video_map, "-map", audio_map,
-        "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1",
-        "-profile:v", "baseline", "-r", "12", "-pix_fmt", "yuv420p",
-        "-c:a", "aac", "-b:a", "96k", "-ac", "2", "-ar", "44100",
+    args = inputs + [
+        "-filter_complex", graph,
+        "-map", "[v]", "-map", "0:a:0?",
+        "-c:v", "libx264",
+        "-preset", "veryfast",
+        "-crf", "21",
+        "-maxrate", f"{budget_kbps}k",
+        "-bufsize", f"{budget_kbps * 2}k",
+        "-profile:v", "high",
+        "-level", "4.1",
+        "-pix_fmt", "yuv420p",
+        "-r", "30",
+        "-threads", "0",
+        "-c:a", "aac",
+        "-b:a", "128k",
+        "-ac", "2",
+        "-ar", "48000",
+        "-max_muxing_queue_size", "2048",
         "-movflags", "+faststart",
+        str(out),
     ]
-    await _run_ffmpeg(base + ["-crf", "25", "-maxrate", f"{budget_kbps}k",
-                              "-bufsize", f"{budget_kbps * 2}k", str(out)])
-    size_mb = out.stat().st_size / 1024 / 1024
+    await _run_ffmpeg(args)
+
+    size_mb = out.stat().st_size / (1024 * 1024)
     if size_mb > max_mb:
-        kbps = max(300, int(budget_kbps * max_mb / size_mb * 0.85))
-        await _run_ffmpeg(base + ["-b:v", f"{kbps}k", "-maxrate", f"{kbps}k",
-                                  "-bufsize", f"{kbps}k", str(out)])
-    log.info("Рендер клипа завершён за %.1f сек.; файл %.1f МБ.",
-             time.perf_counter() - render_started, out.stat().st_size / 1024 / 1024)
+        # Редкий запасной проход, только если исходник/контейнер превысил лимит.
+        out.unlink(missing_ok=True)
+        reduced = max(500, int(budget_kbps * max_mb / size_mb * 0.90))
+        args[args.index(f"{budget_kbps}k")] = f"{reduced}k"
+        args[args.index(f"{budget_kbps * 2}k")] = f"{reduced * 2}k"
+        await _run_ffmpeg(args)
+        size_mb = out.stat().st_size / (1024 * 1024)
+
+    log.info("Full HD рендер завершён за %.1f сек.; файл %.1f МБ; %dx%d, 30 fps.",
+             time.perf_counter() - render_started, size_mb, w, h)
     return out
+
 
 # ----------------------------------------------------------------------------
 def fmt_time(sec: float) -> str:
