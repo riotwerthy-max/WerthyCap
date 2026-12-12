@@ -32,13 +32,14 @@ FFMPEG = os.getenv("FFMPEG_BIN", "ffmpeg")
 
 # Размеры выходного видео для разных режимов
 FORMATS = {
-    # 9:16, вся картинка 16:9 по центру + размытый фон сверху/снизу (ничего не обрезается)
-    "blur": (1080, 1920),
-    # 9:16 на весь экран, центр кадра обрезается по бокам
-    "crop": (1080, 1920),
-    # классический горизонтальный 16:9
-    "wide": (1920, 1080),
+    # 9:16 — хороший баланс качества, размера и скорости для Telegram.
+    "blur": (720, 1280),
+    "crop": (720, 1280),
+    "wide": (1280, 720),
 }
+
+# Не запускаем десятки потоков на маленьком Render-инстансе.
+FFMPEG_THREADS = max(1, min(4, os.cpu_count() or 2))
 
 
 @dataclass
@@ -106,9 +107,10 @@ def _ytdlp_once(url: str, workdir: Path, proxy: Optional[str], clients, cookies:
             progress(1.0, "download")
 
     opts = {
-        # Берём максимальное доступное качество до Full HD; не скачиваем 360p.
-        "format": "bestvideo[height<=1080]+bestaudio/best[height<=1080]/best",
-        "format_sort": ["res:1080", "vcodec:h264", "acodec:aac"],
+        # Ограничиваем исходник 720p: 1080p обычно заметно дольше качается,
+        # а 360p давал слишком мыльную картинку.
+        "format": "best[height<=720]/bestvideo[height<=720]+bestaudio/best[height<=480]/best",
+        "format_sort": ["res:720", "vcodec:h264", "acodec:aac"],
         "merge_output_format": "mp4",
         "outtmpl": str(workdir / "source.%(ext)s"),
         "noplaylist": True,
@@ -121,8 +123,8 @@ def _ytdlp_once(url: str, workdir: Path, proxy: Optional[str], clients, cookies:
         "retries": 0,
         "fragment_retries": 1,
         "extractor_retries": 0,
-        "concurrent_fragment_downloads": 8,
-        "socket_timeout": 7,
+        "concurrent_fragment_downloads": 4,
+        "socket_timeout": 12,
         "geo_bypass": True,
         "progress_hooks": [hook],
     }
@@ -376,7 +378,7 @@ async def audio_energy(path: Path, rate: int = 1000, *, progress: Optional[Calla
     """Громкость по секундам потоково, без загрузки всей аудиодорожки в RAM."""
     analysis_started = time.perf_counter()
     proc = await asyncio.create_subprocess_exec(
-        FFMPEG, "-nostdin", "-v", "error", "-threads", "1", "-i", str(path), "-vn", "-ac", "1",
+        FFMPEG, "-nostdin", "-v", "error", "-threads", str(FFMPEG_THREADS), "-i", str(path), "-vn", "-ac", "1",
         "-ar", str(rate), "-f", "s16le", "pipe:1",
         stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
@@ -524,10 +526,15 @@ def _filter(mode: str) -> str:
 
 async def _run_ffmpeg(args: list[str]) -> None:
     proc = await asyncio.create_subprocess_exec(
-        FFMPEG, "-nostdin", "-filter_threads", "2", "-filter_complex_threads", "2", *args, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
+        FFMPEG, "-nostdin", "-threads", str(FFMPEG_THREADS),
+        "-filter_threads", str(max(1, min(2, FFMPEG_THREADS))),
+        "-filter_complex_threads", str(max(1, min(2, FFMPEG_THREADS))),
+        *args, stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
+    )
     _, err = await proc.communicate()
     if proc.returncode != 0:
-        raise RuntimeError("ffmpeg: " + err.decode("utf-8", "ignore")[-800:])
+        raise RuntimeError("ffmpeg: " + err.decode("utf-8", "ignore")[-1200:])
 
 
 async def _has_audio(path: Path) -> bool:
@@ -540,170 +547,74 @@ async def _has_audio(path: Path) -> bool:
     return bool(out.strip())
 
 
-def _ass_time(seconds: float) -> str:
-    value = max(0, int(round(seconds * 100)))
-    hours, value = divmod(value, 360000)
-    minutes, value = divmod(value, 6000)
-    secs, centis = divmod(value, 100)
-    return f"{hours}:{minutes:02d}:{secs:02d}.{centis:02d}"
-
-
-def _ass_escape(value: str) -> str:
-    return (value.replace("\\", "\\\\").replace("{", "\\{")
-            .replace("}", "\\}").replace("\r", "").replace("\n", "\\N"))
-
-
-async def _transcribe_clip(src: Path, moment: Moment, work_dir: Path,
-                           insert_at: Optional[float] = None) -> Optional[Path]:
-    api_key = os.getenv("GROQ_API_KEY", "").strip()
-    if not api_key:
-        log.warning("Subtitles disabled: GROQ_API_KEY is not configured")
-        return None
-
-    audio_path = work_dir / f"speech_{os.getpid()}_{int(moment.start * 1000)}.mp3"
-    await _run_ffmpeg([
-        "-y", "-hide_banner", "-ss", f"{moment.start:.3f}", "-t",
-        f"{moment.duration:.3f}", "-i", str(src), "-vn", "-ac", "1",
-        "-ar", "16000", "-b:a", "64k", str(audio_path),
-    ])
-    try:
-        form = aiohttp.FormData()
-        form.add_field("file", audio_path.read_bytes(),
-                       filename="clip.mp3", content_type="audio/mpeg")
-        form.add_field("model", os.getenv("GROQ_WHISPER_MODEL", "whisper-large-v3-turbo"))
-        form.add_field("response_format", "verbose_json")
-        form.add_field("timestamp_granularities[]", "segment")
-        timeout = aiohttp.ClientTimeout(total=180, connect=20)
-        async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.post(
-                "https://api.groq.com/openai/v1/audio/transcriptions",
-                headers={"Authorization": f"Bearer {api_key}"},
-                data=form,
-            ) as response:
-                if response.status >= 400:
-                    detail = (await response.text())[:400]
-                    raise RuntimeError(f"Groq transcription HTTP {response.status}: {detail}")
-                payload = await response.json()
-
-        segments = payload.get("segments") or []
-        if not segments and payload.get("text"):
-            segments = [{"start": 0.0, "end": moment.duration, "text": payload["text"]}]
-        if not segments:
-            return None
-
-        ass_path = work_dir / f"subtitles_{os.getpid()}_{int(moment.start * 1000)}.ass"
-        lines = [
-            "[Script Info]", "ScriptType: v4.00+", "PlayResX: 360", "PlayResY: 640",
-            "WrapStyle: 2", "ScaledBorderAndShadow: yes", "",
-            "[V4+ Styles]",
-            "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
-            "Style: Soft,Arial,24,&H00FFFFFF,&H0000FFFF,&H00202020,&H90000000,-1,0,0,0,100,100,0,0,3,1.5,0,2,28,28,68,1",
-            "", "[Events]",
-            "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
-        ]
-        for segment in segments:
-            begin = max(0.0, float(segment.get("start", 0)))
-            finish = max(begin + 0.15, float(segment.get("end", begin + 1)))
-            if insert_at is not None and begin >= insert_at:
-                begin += 5.0
-                finish += 5.0
-            elif insert_at is not None and finish > insert_at:
-                finish += 5.0
-            text = _ass_escape(str(segment.get("text", "")).strip())
-            if text:
-                lines.append(
-                    f"Dialogue: 0,{_ass_time(begin)},{_ass_time(finish)},Soft,,0,0,0,,{{\\fad(100,120)}}{text}"
-                )
-        if len(lines) <= 11:
-            return None
-        ass_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        return ass_path
-    finally:
-        audio_path.unlink(missing_ok=True)
+def _filter(mode: str) -> str:
+    w, h = FORMATS[mode]
+    if mode == "blur":
+        # Размытый фон строится в уменьшенном разрешении — это быстрее,
+        # чем размывать полноразмерный кадр.
+        return (
+            f"[0:v]split=2[bg][fg];"
+            f"[bg]scale=180:320:force_original_aspect_ratio=increase,"
+            f"crop=180:320,boxblur=12:2,eq=brightness=-0.08,"
+            f"scale={w}:{h}[bg2];"
+            f"[fg]scale={w}:{h}:force_original_aspect_ratio=decrease[fg2];"
+            f"[bg2][fg2]overlay=(W-w)/2:(H-h)/2,setsar=1,fps=30,format=yuv420p[v]"
+        )
+    if mode == "crop":
+        return (
+            f"[0:v]scale={w}:{h}:force_original_aspect_ratio=increase,"
+            f"crop={w}:{h},setsar=1,fps=30,format=yuv420p[v]"
+        )
+    return (
+        f"[0:v]scale={w}:{h}:force_original_aspect_ratio=decrease,"
+        f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p[v]"
+    )
 
 
 async def render_clip(src: Path, out: Path, m: Moment, mode: str, max_mb: float,
                       ad_path: Optional[Path] = None) -> Path:
-    """Рендерит чистый вертикальный клип Full HD без рекламных вставок и анимации-залипалки.
-
-    ad_path оставлен в сигнатуре для совместимости со старой версией bot.py,
-    но намеренно не используется: исходный клип идёт непрерывно от начала до конца.
-    """
+    """Рендерит только выбранный фрагмент исходного видео — без заставок и вставок."""
     render_started = time.perf_counter()
-    dur = max(0.1, m.duration)
-    w, h = FORMATS.get(mode, FORMATS["blur"])
+    mode = mode if mode in FORMATS else "blur"
+    w, h = FORMATS[mode]
+    dur = max(0.5, m.duration)
+    has_source_audio = await _has_audio(src)
+    graph = _filter(mode)
+    budget_kbps = int(min(6500, max(700, (max_mb * 0.90 * 8 * 1024) / dur - 160)))
 
-    # Расчёт битрейта заранее позволяет обойтись одним проходом кодирования.
-    # Оставляем запас под AAC и контейнер, чтобы файл помещался в лимит Telegram.
-    budget_kbps = int((max_mb * 0.90 * 8192 / dur) - 160)
-    budget_kbps = max(700, min(14000, budget_kbps))
-
-    inputs = [
-        "-y", "-hide_banner", "-nostdin",
-        "-ss", f"{m.start:.3f}", "-t", f"{dur:.3f}",
+    args = [
+        "-y", "-hide_banner", "-ss", f"{m.start:.3f}", "-t", f"{dur:.3f}",
         "-i", str(src),
-    ]
-
-    if mode == "crop":
-        graph = (
-            f"[0:v]scale={w}:{h}:force_original_aspect_ratio=increase,"
-            f"crop={w}:{h},setsar=1,fps=30,format=yuv420p[v]"
-        )
-    elif mode == "wide":
-        graph = (
-            f"[0:v]scale={w}:{h}:force_original_aspect_ratio=decrease,"
-            f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p[v]"
-        )
-    else:
-        # Размытый фон заполняет весь кадр; оригинальное видео целиком остаётся
-        # по центру. Никаких искусственных нижних панелей, заставок или вставок.
-        graph = (
-            "[0:v]split=2[bg][fg];"
-            f"[bg]scale={w}:{h}:force_original_aspect_ratio=increase,"
-            f"crop={w}:{h},boxblur=20:2,eq=brightness=-0.10:contrast=1.04[background];"
-            f"[fg]scale={w}:{h}:force_original_aspect_ratio=decrease,"
-            "setsar=1[foreground];"
-            "[background][foreground]overlay=(W-w)/2:(H-h)/2,"
-            "setsar=1,fps=30,format=yuv420p[v]"
-        )
-
-    args = inputs + [
         "-filter_complex", graph,
-        "-map", "[v]", "-map", "0:a:0?",
-        "-c:v", "libx264",
-        "-preset", "veryfast",
-        "-crf", "21",
-        "-maxrate", f"{budget_kbps}k",
-        "-bufsize", f"{budget_kbps * 2}k",
-        "-profile:v", "high",
-        "-level", "4.1",
-        "-pix_fmt", "yuv420p",
-        "-r", "30",
-        "-threads", "0",
-        "-c:a", "aac",
-        "-b:a", "128k",
-        "-ac", "2",
-        "-ar", "48000",
-        "-max_muxing_queue_size", "2048",
-        "-movflags", "+faststart",
-        str(out),
+        "-map", "[v]",
     ]
-    await _run_ffmpeg(args)
-
-    size_mb = out.stat().st_size / (1024 * 1024)
+    if has_source_audio:
+        args += ["-map", "0:a:0"]
+    common_encode = [
+        "-c:v", "libx264", "-preset", "veryfast", "-threads", str(FFMPEG_THREADS),
+        "-profile:v", "high", "-level", "4.1",
+        "-pix_fmt", "yuv420p", "-r", "30",
+        "-c:a", "aac", "-b:a", "128k", "-ac", "2", "-ar", "44100",
+        "-movflags", "+faststart", "-max_muxing_queue_size", "1024",
+    ]
+    await _run_ffmpeg(args + common_encode + [
+        "-crf", "23", "-maxrate", f"{budget_kbps}k",
+        "-bufsize", f"{budget_kbps * 2}k", str(out),
+    ])
+    size_mb = out.stat().st_size / 1024 / 1024
+    # Telegram Bot API upload cap is close to 50 MB. Re-encode only if required.
     if size_mb > max_mb:
-        # Редкий запасной проход, только если исходник/контейнер превысил лимит.
-        out.unlink(missing_ok=True)
-        reduced = max(500, int(budget_kbps * max_mb / size_mb * 0.90))
-        args[args.index(f"{budget_kbps}k")] = f"{reduced}k"
-        args[args.index(f"{budget_kbps * 2}k")] = f"{reduced * 2}k"
-        await _run_ffmpeg(args)
-        size_mb = out.stat().st_size / (1024 * 1024)
-
-    log.info("Full HD рендер завершён за %.1f сек.; файл %.1f МБ; %dx%d, 30 fps.",
-             time.perf_counter() - render_started, size_mb, w, h)
+        kbps = max(350, int(budget_kbps * max_mb / size_mb * 0.88))
+        await _run_ffmpeg(args + common_encode + [
+            "-b:v", f"{kbps}k", "-maxrate", f"{kbps}k",
+            "-bufsize", f"{kbps * 2}k", str(out),
+        ])
+        size_mb = out.stat().st_size / 1024 / 1024
+    log.info(
+        "Рендер завершён за %.1f сек.; %.1f МБ; %dx%d; 30fps; FFmpeg threads=%d",
+        time.perf_counter() - render_started, size_mb, w, h, FFMPEG_THREADS,
+    )
     return out
-
 
 # ----------------------------------------------------------------------------
 def fmt_time(sec: float) -> str:
