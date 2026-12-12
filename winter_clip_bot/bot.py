@@ -832,94 +832,102 @@ async def process_video(message: Message, url: str, bot: Bot):
 
     try:
         async with job_semaphore:
-            progress.set("connect", "Устанавливаю соединение с источником видео.", 0.0)
-            stage_started = time.perf_counter()
-            info, source = await clipper.download_video(
-                url,
-                job_dir,
-                proxies=proxies,
-                cookies=cookies,
-                max_duration=MAX_VIDEO_MINUTES * 60,
-                cobalt_url=COBALT_API_URL,
-                cobalt_key=COBALT_API_KEY,
-                progress=progress.download_callback,
+            progress.set("connect", "Получаю информацию о видео без загрузки полного файла.", 0.0)
+            info = await clipper.get_video_info(
+                url, cookies=cookies, max_duration=MAX_VIDEO_MINUTES * 60
             )
-            log.info("Этап download завершён за %.1f сек.; исходник %.1f МБ",
-                     time.perf_counter() - stage_started, source.stat().st_size / 1024 / 1024)
-
-            duration = float(info.get("duration") or 0) or await clipper.probe_duration(source)
+            duration = float(info.get("duration") or 0)
             if duration <= 0:
-                raise RuntimeError("Скачивание завершилось, но не удалось определить длительность файла.")
-
-            progress.set("analyze", "Видео скачано! Теперь ищу самые яркие моменты.", 0.0)
-            # Анализ выполняется в основном asyncio-потоке, поэтому обновляем
-            # прогресс синхронно: call_soon_threadsafe здесь оставил бы
-            # отложенные события и мог перезаписать следующий этап на 100%.
-            def analysis_progress(value: float, stage: str):
-                progress.set(
-                    stage,
-                    "Анализирую аудиодорожку и выбираю лучшие моменты.",
-                    value,
-                )
+                raise RuntimeError("Источник не сообщил длительность видео.")
 
             user = await database.get_user(user_id)
             premium_active = bool(user["unlimited"] or is_admin(user_id))
             requested_clips = 10 if premium_active else CLIPS_COUNT
-            stage_started = time.perf_counter()
-            moments = await clipper.find_moments(
-                info, source, duration, settings["length"], requested_clips,
-                progress=analysis_progress,
-            )
-            log.info("Этап analyze завершён за %.1f сек.; найдено %d клипов",
-                     time.perf_counter() - stage_started, len(moments))
-            if not moments:
-                raise RuntimeError("Видео скачано, но подходящие фрагменты не найдены.")
+            clip_length = settings["length"]
 
-            title = safe_name(info.get("title") or "video")
-            # Никакие рекламные ролики/заставки не вставляем в середину клипа.
-            # Рендерим и отправляем по одному клипу, чтобы не держать все файлы в RAM/на диске.
+            # Сначала пробуем самые популярные фрагменты YouTube без скачивания аудио.
+            moments = clipper.moments_from_heatmap(
+                info.get("heatmap") or [], duration, clip_length, requested_clips, []
+            )
+            analysis_audio = None
+            if len(moments) < requested_clips:
+                progress.set("download", "Загружаю только аудиодорожку для поиска лучших моментов.", 0.0)
+                analysis_audio = await clipper.download_audio_for_analysis(
+                    url, job_dir, cookies=cookies, progress=progress.download_callback
+                )
+                def analysis_progress(value: float, stage: str):
+                    progress.set(stage, "Анализирую звук и выбираю лучшие моменты.", value)
+                moments = await clipper.find_moments(
+                    info, analysis_audio, duration, clip_length, requested_clips,
+                    progress=analysis_progress,
+                )
+
+            if not moments:
+                raise RuntimeError("Не удалось найти подходящие фрагменты.")
+
+            title = clipper.safe_name(info.get("title") or "video")
+            section_files = []
+            segment_mode = True
+            progress.set("download", "Загружаю только выбранные фрагменты видео.", 0.0)
+            try:
+                for index, moment in enumerate(moments, start=1):
+                    section = await clipper.download_video_section(
+                        url, job_dir, moment.start, moment.end, index,
+                        cookies=cookies, progress=progress.download_callback,
+                    )
+                    section_files.append(section)
+                    progress.set("download", f"Получен фрагмент {index}/{len(moments)}.", index / len(moments))
+            except Exception as section_error:
+                segment_mode = False
+                log.warning("Загрузка отдельных фрагментов недоступна; перехожу к полному источнику: %s",
+                            str(section_error)[:300])
+                for path in section_files:
+                    path.unlink(missing_ok=True)
+                section_files.clear()
+
+            full_source = None
+            if not segment_mode:
+                progress.set("download", "Источник не поддержал загрузку фрагментов. Скачиваю видео целиком.", 0.0)
+                _, full_source = await clipper.download_video(
+                    url, job_dir, proxies=proxies, cookies=cookies,
+                    max_duration=MAX_VIDEO_MINUTES * 60,
+                    cobalt_url=COBALT_API_URL, cobalt_key=COBALT_API_KEY,
+                    progress=progress.download_callback,
+                )
+
+            # Рендерим и отправляем клипы по одному, чтобы не держать результаты в памяти.
             for index, moment in enumerate(moments, start=1):
-                progress.set(
-                    "render",
-                    f"✂️ Создаю клип {index} из {len(moments)}. Не закрывай чат!",
-                    (index - 1) / len(moments),
-                )
+                progress.set("render", f"✂️ Создаю клип {index} из {len(moments)}.", (index - 1) / len(moments))
                 output = job_dir / f"{title}_{index}.mp4"
-                render_started = time.perf_counter()
+                if segment_mode:
+                    clip_source = section_files[index - 1]
+                    clip_duration = await clipper.probe_duration(clip_source)
+                    if clip_duration <= 0:
+                        raise RuntimeError(f"Не удалось определить длительность фрагмента {index}.")
+                    local_moment = clipper.Moment(0.0, clip_duration, moment.score, moment.source)
+                else:
+                    clip_source = full_source
+                    local_moment = moment
+
                 await clipper.render_clip(
-                    source, output, moment, settings["format"], MAX_FILE_MB,
+                    clip_source, output, local_moment, settings["format"], MAX_FILE_MB
                 )
-                log.info("Клип %d/%d отрендерен за %.1f сек.",
-                         index, len(moments), time.perf_counter() - render_started)
-                progress.set(
-                    "upload",
-                    f"📨 Клип {index}/{len(moments)} готов — отправляю его.",
-                    (index - 1) / len(moments),
-                )
+                progress.set("upload", f"📨 Отправляю клип {index}/{len(moments)} в Telegram.", (index - 1) / len(moments))
                 sent_video = await message.answer_video(
-                    # Увеличенный размер чанка уменьшает накладные расходы при загрузке в Telegram.
-                    video=FSInputFile(output, chunk_size=512 * 1024),
+                    video=FSInputFile(output),
                     caption=(
                         f"🎁 <b>Зимний клип {index}/{len(moments)}</b>\n"
                         f"⏱ {fmt_time(moment.start)} – {fmt_time(moment.end)}\n"
-                        '❄️ Готов к TikTok / Shorts / Reels!\n'
+                        "❄️ Готов к TikTok / Shorts / Reels!\n"
                         "⏳ <b>Внимание: это видео автоматически удалится из чата через 10 минут.</b>\n"
                         '<a href="https://t.me/WerthyCapVideos">📢 Больше видео — в нашей группе</a>'
                     ),
                     supports_streaming=True,
                     request_timeout=900,
                 )
-                log.info("Этап upload клипа %d/%d: %.1f МБ за %.1f сек. (%.2f МБ/с)",
-                         index, len(moments), upload_size_mb,
-                         time.perf_counter() - upload_started,
-                         upload_size_mb / max(0.1, time.perf_counter() - upload_started))
                 asyncio.create_task(delete_video_later(bot, sent_video.chat.id, sent_video.message_id))
                 output.unlink(missing_ok=True)
-                progress.set(
-                    "render",
-                    f"✅ Отправлено {index} из {len(moments)} клипов. Готовлю следующий!",
-                    index / len(moments),
-                )
+                progress.set("render", f"✅ Отправлено {index} из {len(moments)} клипов.", index / len(moments))
 
             await progress.stop(
                 f"🎉 <b>Готово! Все {len(moments)} клипов отправлены!</b>\n\n"
